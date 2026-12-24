@@ -1,0 +1,409 @@
+import AppKit
+import Observation
+import PulseCore
+
+/// The manual controls in the Debug window, and the program they produce.
+struct Controls {
+    enum Mode: String, CaseIterable, Identifiable {
+        case colors, effect, level
+        var id: Self { self }
+    }
+
+    var mode = Mode.effect
+    var color = RGB(255, 58, 0)
+    /// One color per LED, for the colors mode.
+    var pixels = (0..<8).map { RGB(hue: Double($0) / 8) }
+    var effect = Effect.wave
+    var period = 1.6
+    var level = 0.6
+
+    func program(ledCount: Int, brightness: Int) -> String {
+        switch mode {
+        case .colors:
+            LEDProgram.still(Array(pixels.prefix(ledCount)), brightness: brightness)
+        case .effect:
+            effect.program(color: color, period: period, ledCount: ledCount, brightness: brightness)
+        case .level:
+            LEDProgram.level(level, color: color, ledCount: ledCount, brightness: brightness)
+        }
+    }
+}
+
+struct LogEntry: Identifiable {
+    enum Kind { case info, error }
+
+    let id = UUID()
+    var date = Date.now
+    var kind = Kind.info
+    var text: String
+    /// How many writes this entry stands for. Dragging a slider sends dozens.
+    var writes = 0
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var devices: [Device] = []
+    private var selectedID: Device.ID?
+    /// Without a device the app still works, as a preview of a Pro.
+    var device: Device? { devices.first { $0.id == selectedID } }
+    var ledCount: Int { device?.ledCount ?? 8 }
+
+    // What the lights show
+
+    /// Turns the lights off without forgetting what they should show.
+    var isOn = true {
+        didSet { updateLights() }
+    }
+    var brightness = UserDefaults.standard.object(forKey: "brightness") as? Double ?? 128 {
+        didSet {
+            UserDefaults.standard.set(brightness, forKey: "brightness")
+            if manualProgram != nil { sendControls() } else { updateLights() }
+        }
+    }
+    var showsOnNotch = UserDefaults.standard.object(forKey: "showsOnNotch") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsOnNotch, forKey: "showsOnNotch") }
+    }
+    /// The space for the lights at the notch, or nil without one, such as while the lid is closed.
+    private(set) var notchSpace = NSScreen.notchSpace
+    /// What to show there. The device's brightness doesn't matter for it.
+    var notchStates: [SessionState] { isOn && showsOnNotch ? states : [] }
+    /// What to show there instead while the Debug window controls the lights: the same as the device.
+    var notchPixels: [RGB]? { isOn && showsOnNotch && manualProgram != nil ? previewPixels : nil }
+    /// The apps on this Mac that can report their sessions.
+    private(set) var availableApps: [AgentApp] = []
+    /// The apps that do. The hooks in their settings are the only record of this.
+    private(set) var connectedApps: Set<AgentApp> = []
+    @ObservationIgnored private var sessions = SessionBoard()
+    private var states: [SessionState] = []
+    /// The hooks that Codex has run. It ignores new or changed ones until the user approves them.
+    private var approvedHooks = UserDefaults.standard.string(forKey: "approvedCodexHooks") {
+        didSet { UserDefaults.standard.set(approvedHooks, forKey: "approvedCodexHooks") }
+    }
+    var codexNeedsApproval: Bool {
+        connectedApps.contains(.codex) && approvedHooks != AgentHooks(.codex).fingerprint
+    }
+    /// A program from the Debug window. It stays until a session changes.
+    private var manualProgram: String?
+
+    private var output: String {
+        guard isOn else { return LEDProgram.off }
+        if let manualProgram { return manualProgram }
+        guard !connectedApps.isEmpty else { return LEDProgram.off }
+        return SessionLights.program(for: states, ledCount: ledCount, brightness: Int(brightness.rounded()))
+    }
+
+    // Manual control, in the Debug window
+
+    /// Changes go to the device right away.
+    var controls = Controls() {
+        didSet { sendControls() }
+    }
+    /// The LEDs that the colors mode paints. Empty means all of them.
+    var selectedLEDs: Set<Int> = []
+
+    /// Follows the controls, and can also be edited by hand and sent.
+    var programText = "" {
+        didSet { issue = validator.run(programText) }
+    }
+    private(set) var issue: ProgramIssue?
+    var canSend: Bool {
+        issue == nil && !isMeasuring && !programText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // The device
+
+    var keepsAwake = true
+    private(set) var isMeasuring = false
+    private(set) var log: [LogEntry] = []
+    /// The latest error, until something works again.
+    private(set) var problem: String?
+
+    /// Plays the same program as the device.
+    @ObservationIgnored private var preview = LEDEngine(ledCount: 8)
+    var previewPixels: [RGB] {
+        // The engine can't be observed, so this makes views notice a new program.
+        _ = running
+        return preview.pixels()
+    }
+    @ObservationIgnored private var validator = LEDEngine(ledCount: 8)
+    @ObservationIgnored private let io = DeviceIO()
+    /// The last program sent, or nil while it's unknown what the device shows.
+    private var running: String?
+    /// Whether the lights change by themselves.
+    var isAnimating: Bool { running.map { !LEDProgram.isStill($0) } ?? false }
+    @ObservationIgnored private var queued: String?
+    @ObservationIgnored private var isSending = false
+    /// Without this, macOS slows the app down while its windows are hidden, and the lights lag behind.
+    @ObservationIgnored private let activity = ProcessInfo.processInfo.beginActivity(
+        options: .userInitiatedAllowingIdleSystemSleep, reason: "Showing sessions on the lights")
+
+    /// Everything here runs for as long as the app does, with or without windows.
+    init() {
+        programText = controlsProgram
+        updateHooks()
+        Task { await refreshDevices() }
+        Task { await keepAwake() }
+        Task { await followSessions() }
+        Task { await updateSessions() }
+        Task {
+            let changes = NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification)
+            for await _ in changes.map({ _ in }) { notchSpace = NSScreen.notchSpace }
+        }
+        let changes = [
+            NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didWakeNotification,
+        ]
+        for name in changes {
+            Task {
+                for await _ in NSWorkspace.shared.notificationCenter.notifications(named: name).map({ _ in }) {
+                    await refreshDevices()
+                    // The device may have lost power while the Mac slept.
+                    if name == NSWorkspace.didWakeNotification { await refreshStatus() }
+                }
+            }
+        }
+    }
+
+    /// The device would otherwise go on showing sessions that nobody follows any more.
+    func prepareToQuit() async {
+        guard !connectedApps.isEmpty, manualProgram == nil, running != nil, let device else { return }
+        queued = nil
+        _ = try? await io.write(LEDProgram.off, to: device)
+    }
+
+    // MARK: - Sessions
+
+    func setConnected(_ app: AgentApp, _ connects: Bool) {
+        let hooks = AgentHooks(app)
+        do {
+            if connects { try hooks.install() } else { try hooks.remove() }
+        } catch {
+            record("Couldn't change the \(app.name) settings: \(error.localizedDescription)", kind: .error)
+        }
+        checkHooks()
+    }
+
+    /// Someone may have edited the settings in the meantime.
+    func checkHooks() {
+        availableApps = AgentApp.allCases.filter(\.isAvailable)
+        let installed = Set(availableApps.filter { AgentHooks($0).isInstalled })
+        for app in installed.symmetricDifference(connectedApps).sorted(by: { $0.name < $1.name }) {
+            record(installed.contains(app) ? "Following \(app.name)" : "Stopped following \(app.name)")
+        }
+        guard installed != connectedApps else { return }
+        connectedApps = installed
+        changeSessions { sessions in
+            for app in AgentApp.allCases where !installed.contains(app) { sessions.removeAll(from: app) }
+        }
+    }
+
+    /// Hooks that an earlier version installed may be outdated.
+    private func updateHooks() {
+        checkHooks()
+        for app in connectedApps { setConnected(app, true) }
+    }
+
+    private func followSessions() async {
+        do {
+            for await event in try HookListener.events() where connectedApps.contains(event.app) {
+                if event.app == .codex, codexNeedsApproval { approvedHooks = AgentHooks(.codex).fingerprint }
+                changeSessions { $0.apply(event) }
+            }
+        } catch {
+            record("Couldn't listen for sessions: \(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    /// Some states change just because time passes.
+    private func updateSessions() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            changeSessions { $0.removeStale() }
+        }
+    }
+
+    private func changeSessions(_ change: (inout SessionBoard) -> Void) {
+        change(&sessions)
+        let new = sessions.states()
+        guard new != states else { return }
+        states = new
+        record("Sessions: " + (states.isEmpty ? "none" : states.map { "\($0)" }.joined(separator: ", ")))
+        manualProgram = nil
+        updateLights()
+    }
+
+    // MARK: - Devices
+
+    private func refreshDevices() async {
+        let previous = devices
+        devices = await io.connectedDevices()
+        for device in previous where !devices.contains(where: { $0.id == device.id }) {
+            record("\(device.model) disconnected")
+        }
+        for device in devices where !previous.contains(where: { $0.id == device.id }) {
+            record("\(device.model) connected at \(device.root.path)")
+        }
+        // Stay on the current device for as long as it's there.
+        if device == nil { select(devices.first?.id) }
+    }
+
+    func select(_ id: Device.ID?) {
+        guard id != selectedID else { return }
+        selectedID = id
+        deviceChanged()
+    }
+
+    private func deviceChanged() {
+        // What the new device is showing is unknown, so the preview starts dark.
+        running = nil
+        manualProgram = nil
+        problem = nil
+        selectedLEDs = []
+        if preview.ledCount != ledCount { validator = LEDEngine(ledCount: ledCount) }
+        preview = LEDEngine(ledCount: ledCount)
+        programText = controlsProgram
+        if !connectedApps.isEmpty { updateLights() }
+    }
+
+    /// Reads the status now and then. The read itself is what keeps the card reader powered.
+    private func keepAwake() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(45))
+            if keepsAwake { await refreshStatus() }
+        }
+    }
+
+    private func refreshStatus() async {
+        guard let device, !isMeasuring else { return }
+        do {
+            let status = try await io.status(of: device)
+            guard let index = devices.firstIndex(where: { $0.id == device.id }) else { return }
+            devices[index].status = status
+            problem = nil
+            if let before = device.status.uptime, let now = status.uptime, now < before {
+                // It lost power and went back to its startup animation.
+                record("The device restarted")
+                if let running { enqueue(running) }
+            }
+        } catch {
+            record("Couldn't read the status: \(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    func eject() async {
+        guard let device else { return }
+        do {
+            try await FileManager.default.unmountVolume(at: device.root, options: .allPartitionsAndEjectDisk)
+        } catch {
+            record("Couldn't eject: \(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    // MARK: - Programs
+
+    /// Uses `color` for whatever the current mode colors.
+    func pick(_ color: RGB) {
+        var next = controls
+        next.color = color
+        if next.mode == .colors {
+            for led in next.pixels.indices where selectedLEDs.isEmpty || selectedLEDs.contains(led) {
+                next.pixels[led] = color
+            }
+        }
+        controls = next
+    }
+
+    func send() {
+        guard canSend else { return }
+        manualProgram = programText
+        isOn = true
+        enqueue(programText)
+    }
+
+    private var controlsProgram: String {
+        controls.program(ledCount: ledCount, brightness: Int(brightness.rounded()))
+    }
+
+    private func sendControls() {
+        programText = controlsProgram
+        send()
+    }
+
+    private func updateLights() {
+        let program = output
+        if program != queued ?? running { enqueue(program) }
+    }
+
+    /// Only the newest program matters, so anything still waiting is replaced.
+    private func enqueue(_ program: String) {
+        queued = program
+        guard !isSending, !isMeasuring else { return }
+        isSending = true
+        Task {
+            while let program = queued {
+                queued = nil
+                await write(program)
+                // A steady pace is smoother than bursts, and faster than a frame gains nothing.
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            isSending = false
+        }
+    }
+
+    private func write(_ program: String) async {
+        running = program
+        preview.run(program)
+        guard let device else { return }
+        do {
+            recordWrite(program, took: try await io.write(program, to: device))
+        } catch {
+            record("Couldn't write: \(error.localizedDescription)", kind: .error)
+        }
+    }
+
+    /// Times a burst of writes, then goes back to what was showing.
+    func measureWrites(count: Int = 60) async {
+        guard let device, !isMeasuring else { return }
+        isMeasuring = true
+        do {
+            var times: [Duration] = []
+            for index in 0..<count {
+                let pixels = (0..<ledCount).map { $0 == index % ledCount ? RGB(0, 40, 48) : .black }
+                times.append(try await io.write(LEDProgram.still(pixels), to: device))
+            }
+            times.sort()
+            record("\(count) writes: median \(times[count / 2].inMilliseconds), slowest \(times[count - 1].inMilliseconds)")
+        } catch {
+            record("The speed test stopped: \(error.localizedDescription)", kind: .error)
+        }
+        isMeasuring = false
+        enqueue(queued ?? running ?? LEDProgram.off)
+    }
+
+    // MARK: - Activity
+
+    private func record(_ text: String, kind: LogEntry.Kind = .info) {
+        if kind == .error { problem = text }
+        log.append(LogEntry(kind: kind, text: text))
+        log.removeFirst(max(log.count - 200, 0))
+    }
+
+    private func recordWrite(_ program: String, took duration: Duration) {
+        problem = nil
+        if let last = log.last, last.writes > 0, Date.now.timeIntervalSince(last.date) < 1 {
+            let writes = last.writes + 1
+            log[log.count - 1].writes = writes
+            log[log.count - 1].date = .now
+            log[log.count - 1].text = "Sent \(writes) updates, the last in \(duration.inMilliseconds)"
+        } else {
+            record("Sent \(program.utf8.count) bytes in \(duration.inMilliseconds)")
+            log[log.count - 1].writes = 1
+        }
+    }
+}
+
+extension Duration {
+    var inMilliseconds: String {
+        formatted(.units(allowed: [.milliseconds], width: .abbreviated, fractionalPart: .show(length: 1)))
+    }
+}
