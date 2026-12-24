@@ -30,8 +30,21 @@ struct PanelView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section {
-                    if model.notchSpace != nil {
-                        Toggle("Show at the notch", isOn: $model.showsOnNotch)
+                    if model.notch != nil {
+                        Picker("Show at the notch", selection: $model.notchStyle) {
+                            Text("Off").tag(NotchStyle?.none)
+                            Divider()
+                            ForEach(NotchStyle.allCases) { Text($0.name).tag(Optional($0)) }
+                        }
+                        .help("Glow shows only the most urgent session. The other styles show all of them.")
+                        LabeledContent("Highlight changes") {
+                            Menu(model.highlight.isOn ? Highlight.name(model.highlight.duration) : "Off") {
+                                HighlightMenu(highlight: $model.highlight)
+                            }
+                            .fixedSize()
+                        }
+                        .disabled(model.notchStyle == nil)
+                        .help("Draws attention at the notch when a session finishes, fails or needs you")
                     }
                     SliderRow(
                         title: "Device brightness", value: $model.brightness, range: 0...255,
@@ -97,9 +110,41 @@ struct PanelView: View {
     }
 }
 
+/// Everything about the highlight, in a menu so that the panel stays small.
+struct HighlightMenu: View {
+    @Binding var highlight: Highlight
+
+    var body: some View {
+        Picker("How long", selection: $highlight.duration) {
+            Text("Off").tag(TimeInterval(0))
+            ForEach(Highlight.durations, id: \.self) { Text(Highlight.name($0)).tag($0) }
+        }
+        .pickerStyle(.inline)
+        Section("Which changes") {
+            ForEach(Legend.names.filter { Highlight.allStates.contains($0.0) }, id: \.0) { state, name in
+                Toggle(name, isOn: Binding { highlight.states.contains(state) } set: { isOn in
+                    if isOn { highlight.states.insert(state) } else { highlight.states.remove(state) }
+                })
+            }
+        }
+        .disabled(!highlight.isOn)
+        Picker("Rings", selection: $highlight.size) {
+            ForEach(Highlight.Size.allCases) { Text($0.name).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .disabled(!highlight.isOn)
+    }
+}
+
+private extension Highlight {
+    static func name(_ duration: TimeInterval) -> String {
+        Duration.seconds(duration).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+    }
+}
+
 /// Which color means what.
 private struct Legend: View {
-    private static let names: [(SessionState, String)] = [
+    static let names: [(SessionState, String)] = [
         (.working, "Working"), (.waiting, "Needs you"), (.done, "Done"), (.error, "Error"),
     ]
 

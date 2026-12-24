@@ -14,10 +14,25 @@ without a device as a preview.
 Each session gets an equal share of the lights, in the order they became active. When there are more
 sessions than lights, the most urgent ones are shown: error, needs you, working, done.
 
-On a MacBook, a strip above the camera shows the same, with a piece for each session. If the camera is
-in a notch that reaches the top edge of the screen, the strip is below it. It works without a
-SidePulse, disappears when there is nothing to show, and ignores clicks. **Show at the notch** in the
-panel turns it off.
+On a MacBook, the sessions also show at the camera. **Show at the notch** in the panel picks how, or
+turns it off:
+
+| Style | Shows |
+|---|---|
+| Strip | the same as the device, with a piece for each session |
+| Dots | a dot for each session |
+| Outline | a line around the camera, with a piece for each session |
+| Symbols | a symbol for each state, and how many sessions are in it. It covers some of the menu bar on the left of the camera |
+| Glow | a soft light around the camera, only for the most urgent session |
+
+Strip and Dots are above the camera. If the camera is in a notch that reaches the top edge of the
+screen, they are below it. All of this works without a SidePulse, disappears when there is nothing to
+show, and ignores clicks. Picking a style without any sessions shows a sample for five seconds.
+
+When a session finishes, fails or needs you, rings in its new color spread from the camera for eight
+seconds, in every style. In the outline, its piece also swells. **Highlight changes** in the panel sets
+how long that lasts, which changes get it and how big the rings are, or turns it off. Every choice shows
+a sample. If the Mac is set to reduce motion, the rings stay in place and only fade.
 
 PulseLab lives in the menu bar and has no Dock icon. Click its icon for the switches, the brightness
 and the power button. If the icon is hidden, open the app again to show the panel. Quitting turns the
@@ -25,8 +40,8 @@ lights off.
 
 It needs macOS 15 or later, and none of SidePulse's own software. It makes no network connections.
 
-**Debug**, in the panel's ⋯ menu, controls the lights by hand, on the device and at the notch. It also has the program that is sent, a
-log and a write speed test.
+**Debug**, in the panel's ⋯ menu, controls the lights by hand, on the device and as a strip at the notch. It
+also has the program that is sent, a log and a write speed test.
 
 ## Build
 
@@ -60,8 +75,8 @@ replies are left out, and nothing is stored.
 - `HookEvent` translates each app's events into changes, and `SessionBoard` keeps the state of each
   session.
 - `SessionLights` turns those states into a program for the lights.
-- `SessionMotion` samples that program once, and `NotchLights` hands the result to macOS, which plays
-  it at the notch without waking the app.
+- `SessionMotion` samples that program once, `NotchDrawing` turns the result into animations in the
+  picked `NotchStyle`, and macOS plays them at the notch without waking the app.
 
 What the apps don't report:
 

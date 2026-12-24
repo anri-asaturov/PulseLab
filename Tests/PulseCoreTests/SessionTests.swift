@@ -55,6 +55,44 @@ struct SessionBoardTests {
         #expect(states(after: asked + [event("StopFailure")]) == [.error])
     }
 
+    /// Whether the latest change of a single session is news, for each number of seconds after the last
+    /// event. The events are a minute apart.
+    private func isNews(
+        after events: [HookEvent], later: [TimeInterval], of states: Set<SessionState> = Set(SessionState.allCases)
+    ) -> [Bool] {
+        var board = SessionBoard()
+        for (index, event) in events.enumerated() { board.apply(event, at: start + Double(index) * 60) }
+        let last = start + Double(events.count - 1) * 60
+        return later.map { board.news(of: states, lasting: 8, at: last + $0) != [nil] }
+    }
+
+    @Test(arguments: ["PreToolUse", "Stop", "StopFailure"])
+    func aChangeIsNewsForAWhile(name: String) {
+        #expect(isNews(after: [event("UserPromptSubmit"), event(name)], later: [0, 7.9, 8]) == [true, true, false])
+        // The same again isn't.
+        let again = name == "PreToolUse" ? "Notification" : name
+        #expect(isNews(after: [event("UserPromptSubmit"), event(name), event(again)], later: [0]) == [false])
+    }
+
+    @Test func workingIsNoNews() {
+        #expect(isNews(after: [event("UserPromptSubmit")], later: [0]) == [false])
+        #expect(isNews(after: [event("Stop"), event("UserPromptSubmit")], later: [0]) == [false])
+        #expect(isNews(after: [event("PreToolUse"), event("PostToolBatch")], later: [0]) == [false])
+    }
+
+    @Test func onlyTheGivenStatesAreNews() {
+        let finished = [event("UserPromptSubmit"), event("Stop")]
+        #expect(isNews(after: finished, later: [0], of: [.done]) == [true])
+        #expect(isNews(after: finished, later: [0], of: [.waiting, .error]) == [false])
+        // A question at the end of a turn counts as a question.
+        #expect(isNews(after: finished + [event("PreToolUse")], later: [0], of: [.done]) == [false])
+    }
+
+    @Test func aDelayedChangeIsNewsOnceItCounts() {
+        let failed = [codex("UserPromptSubmit"), codex("PostModelRequest", status: "failed")]
+        #expect(isNews(after: failed, later: [0, 4.9, 5, 12.9, 13]) == [false, false, true, true, false])
+    }
+
     @Test func anotherAgentDoesNotAnswerAQuestion() {
         let asked = [event("UserPromptSubmit"), event("Notification", agent: "x")]
         #expect(states(after: asked + [event("PostToolBatch", agent: "y")]) == [.waiting])

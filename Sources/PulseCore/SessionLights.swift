@@ -54,12 +54,19 @@ public enum SessionLights {
     }
 
     /// The states that get lights when there are more sessions than lights.
-    public static func shown(_ states: [SessionState], ledCount: Int) -> [SessionState] {
-        guard states.count > ledCount else { return states }
+    static func shown(_ states: [SessionState], ledCount: Int) -> [SessionState] {
+        shown(states, ledCount: ledCount) { $0 }
+    }
+
+    /// The same for anything that has a state.
+    public static func shown<Session>(
+        _ sessions: [Session], ledCount: Int, state: (Session) -> SessionState
+    ) -> [Session] {
+        guard sessions.count > ledCount else { return sessions }
+        let states = sessions.map(state)
+        let urgent = states.indices.sorted { (states[$0], $1) > (states[$1], $0) }
         // Two lights can't say anything useful about three sessions, so both show what matters most.
-        if ledCount <= 2 { return [states.max()!] }
-        let urgent = states.indices.sorted { (states[$0], $1) > (states[$1], $0) }.prefix(ledCount)
-        return urgent.sorted().map { states[$0] }
+        return urgent.prefix(ledCount <= 2 ? 1 : ledCount).sorted().map { sessions[$0] }
     }
 
     /// Equal shares, with dark lights in between if each share can still have two lights or more.

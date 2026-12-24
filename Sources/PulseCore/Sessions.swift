@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a session is up to, from least to most urgent.
-public enum SessionState: Int, CaseIterable, Comparable, Sendable {
+public enum SessionState: Int, CaseIterable, Codable, Comparable, Sendable {
     case done, working, waiting, error
 
     public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
@@ -38,6 +38,12 @@ public struct SessionBoard: Sendable {
             return turnStart <= now ? turn : .working
         }
 
+        /// When it began to need the user, finished or failed, or nil while it's working.
+        func start(at now: Date) -> Date? {
+            if let question = questions.map(\.start).filter({ $0 <= now }).min() { return question }
+            return turn != .working && turnStart <= now ? turnStart : nil
+        }
+
         mutating func set(_ turn: SessionState, at start: Date) {
             guard turn != self.turn || start < turnStart else { return }
             self.turn = turn
@@ -54,6 +60,18 @@ public struct SessionBoard: Sendable {
     public init() {}
 
     public func states(at now: Date = .now) -> [SessionState] { sessions.map { $0.state(at: now) } }
+
+    /// For each session, when it began to need the user, finished or failed, if that was within the last
+    /// `lifetime` seconds and its state is one of `states`. Starting to work is no news, because that's
+    /// something the user did.
+    public func news(
+        of states: Set<SessionState>, lasting lifetime: TimeInterval, at now: Date = .now
+    ) -> [Date?] {
+        sessions.map { session in
+            guard states.contains(session.state(at: now)) else { return nil }
+            return session.start(at: now).flatMap { now.timeIntervalSince($0) < lifetime ? $0 : nil }
+        }
+    }
 
     public mutating func apply(_ event: HookEvent, at now: Date = .now) {
         guard let change = event.change else { return }

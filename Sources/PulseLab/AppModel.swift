@@ -61,21 +61,45 @@ final class AppModel {
             if manualProgram != nil { sendControls() } else { updateLights() }
         }
     }
-    var showsOnNotch = UserDefaults.standard.object(forKey: "showsOnNotch") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showsOnNotch, forKey: "showsOnNotch") }
+    /// How to show the sessions at the notch, or nil to not show them there.
+    var notchStyle = UserDefaults.standard.string(forKey: "notchStyle").map(NotchStyle.init) ?? .strip {
+        didSet {
+            UserDefaults.standard.set(notchStyle?.rawValue ?? "off", forKey: "notchStyle")
+            if states.isEmpty || manualProgram != nil { showNotchSample() } else { notchSample = nil }
+        }
     }
-    /// The space for the lights at the notch, or nil without one, such as while the lid is closed.
-    private(set) var notchSpace = NSScreen.notchSpace
+    /// How it draws attention to a change.
+    var highlight = Highlight.saved {
+        didSet {
+            guard highlight != oldValue else { return }
+            highlight.save()
+            changeSessions { _ in }
+            guard highlight.isOn else { return notchSample = nil }
+            // Shows what was just turned on. Otherwise a question, because red looks like a real error.
+            let added = highlight.states.subtracting(oldValue.states).max()
+            showNotchSample(of: added ?? (highlight.states.contains(.waiting) ? .waiting : highlight.states.max()!))
+        }
+    }
+    /// Nil without a notch, such as while the lid is closed.
+    private(set) var notch = NSScreen.notch
+    /// Made-up sessions that show a style when there are no real ones.
+    private var notchSample: [NotchSession]?
+    @ObservationIgnored private var notchSampleEnd: Task<Void, Never>?
     /// What to show there. The device's brightness doesn't matter for it.
-    var notchStates: [SessionState] { isOn && showsOnNotch ? states : [] }
+    var notchSessions: [NotchSession] {
+        isOn && notchStyle != nil ? notchSample ?? zip(states, news).map(NotchSession.init) : []
+    }
     /// What to show there instead while the Debug window controls the lights: the same as the device.
-    var notchPixels: [RGB]? { isOn && showsOnNotch && manualProgram != nil ? previewPixels : nil }
+    var notchPixels: [RGB]? {
+        isOn && notchStyle != nil && notchSample == nil && manualProgram != nil ? previewPixels : nil
+    }
     /// The apps on this Mac that can report their sessions.
     private(set) var availableApps: [AgentApp] = []
     /// The apps that do. The hooks in their settings are the only record of this.
     private(set) var connectedApps: Set<AgentApp> = []
     @ObservationIgnored private var sessions = SessionBoard()
     private var states: [SessionState] = []
+    private var news: [Date?] = []
     /// The hooks that Codex has run. It ignores new or changed ones until the user approves them.
     private var approvedHooks = UserDefaults.standard.string(forKey: "approvedCodexHooks") {
         didSet { UserDefaults.standard.set(approvedHooks, forKey: "approvedCodexHooks") }
@@ -148,7 +172,7 @@ final class AppModel {
         Task { await updateSessions() }
         Task {
             let changes = NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification)
-            for await _ in changes.map({ _ in }) { notchSpace = NSScreen.notchSpace }
+            for await _ in changes.map({ _ in }) { notch = NSScreen.notch }
         }
         let changes = [
             NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didWakeNotification,
@@ -225,11 +249,28 @@ final class AppModel {
     private func changeSessions(_ change: (inout SessionBoard) -> Void) {
         change(&sessions)
         let new = sessions.states()
+        let latest = sessions.news(of: highlight.states, lasting: highlight.duration)
+        if latest != news { news = latest }
         guard new != states else { return }
         states = new
+        notchSample = nil
         record("Sessions: " + (states.isEmpty ? "none" : states.map { "\($0)" }.joined(separator: ", ")))
         manualProgram = nil
         updateLights()
+    }
+
+    /// Shows for a moment what the notch looks like when a session changes to a state.
+    private func showNotchSample(of state: SessionState = .waiting) {
+        notchSample = [
+            NotchSession(state: .working),
+            NotchSession(state: state, changed: highlight.isOn && highlight.states.contains(state) ? .now : nil),
+            NotchSession(state: .done),
+        ]
+        notchSampleEnd?.cancel()
+        notchSampleEnd = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { notchSample = nil }
+        }
     }
 
     // MARK: - Devices
