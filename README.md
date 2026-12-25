@@ -74,6 +74,17 @@ PulseLab is an independent project, not made or endorsed by the makers of SidePu
 There is no ready-made app to download yet, so you build it yourself. That takes Xcode with Swift 6 or
 later. It's only tested with Xcode 27.3.
 
+You can paste this into your coding agent:
+
+```text
+Install PulseLab from https://github.com/anri-asaturov/PulseLab on this Mac.
+Clone or update the repo, then read scripts/build.sh and Sources/PulseCore/AgentHooks.swift and tell me what the app will change on my Mac.
+If I'm OK with that, run scripts/build.sh, copy build/PulseLab.app to /Applications and open it.
+Don't edit my agents' settings yourself. I'll turn them on in the app's menu bar panel.
+```
+
+Or do it yourself:
+
     git clone https://github.com/anri-asaturov/PulseLab.git
     cd PulseLab
     scripts/build.sh
