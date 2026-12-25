@@ -67,10 +67,22 @@ It needs macOS 15 or later, and none of SidePulse's own software. It makes no ne
 **Debug**, in the panel's ⋯ menu, controls the lights by hand, on the device and as a strip at the notch. It
 also has the program that is sent, a log and a write speed test.
 
+PulseLab is an independent project, not made or endorsed by the makers of SidePulse.
+
 ## Build
 
+There is no ready-made app to download yet, so you build it yourself. That takes Xcode with Swift 6 or
+later. It's only tested with Xcode 27.3.
+
+    git clone https://github.com/anri-asaturov/PulseLab.git
+    cd PulseLab
     scripts/build.sh
     open build/PulseLab.app
+
+The script signs the app with your Apple Development certificate if you have one. Without it, the app works
+too, but macOS asks again for access to the SidePulse after each build.
+
+To run the tests:
 
     swift test
 
@@ -151,3 +163,7 @@ A SidePulse is a tiny USB or SD drive. Writing a text program to its `LEDS.LED` 
 
 `sdled.wasm` comes from [inteliwear/sidepulse](https://github.com/inteliwear/sidepulse) at commit
 `7e2eff9`, under the MIT license in `ThirdParty/SidePulse-LICENSE.txt`.
+
+## License
+
+[MIT](LICENSE)
