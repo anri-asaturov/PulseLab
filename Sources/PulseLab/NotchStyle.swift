@@ -1,6 +1,5 @@
 import AppKit
 import PulseCore
-import SwiftUI
 
 /// The ways to show sessions at the notch.
 enum NotchStyle: String, CaseIterable, Identifiable {
@@ -21,9 +20,11 @@ enum NotchStyle: String, CaseIterable, Identifiable {
 
 /// A session as the notch shows it.
 struct NotchSession: Equatable {
-    let state: SessionState
+    let status: SessionStatus
     /// When it began to need the user, finished or failed, if that was just now.
     var changed: Date?
+
+    var state: SessionState { status.state }
 }
 
 /// A picture at the notch.
@@ -35,16 +36,18 @@ struct NotchDrawing {
     let frame: CGRect
     let layers: [CALayer]
 
-    init(_ sessions: [NotchSession], style: NotchStyle, highlight: Highlight, at notch: Notch) {
-        let states = sessions.map(\.state)
+    init(
+        _ sessions: [NotchSession], style: NotchStyle, outlineWidth: Double, highlight: Highlight, at notch: Notch
+    ) {
+        let states = SessionLights.states(of: sessions.map(\.status))
         // More would be too small to see.
         let shown = SessionLights.shown(sessions, ledCount: 8, state: \.state)
         let picture = switch style {
-        case .strip: Self.strip(shown.map(\.state), at: notch)
-        case .dots: Self.dots(shown.map(\.state), at: notch)
-        case .outline: Self.outline(shown, highlight: highlight, at: notch)
+        case .strip: Self.strip(shown.map(\.status), at: notch)
+        case .dots: Self.dots(shown.map(\.status), at: notch)
+        case .outline: Self.outline(shown, width: outlineWidth, highlight: highlight, at: notch)
         case .symbols: Self.symbols(states, at: notch)
-        case .glow: Self.glow(states.max() ?? .done, at: notch)
+        case .glow: Self.glow(states.first?.status ?? SessionStatus(.done), at: notch)
         }
         let news = sessions.compactMap { session in session.changed.map { (session.state, $0) } }
         guard let (state, changed) = news.max(by: <) else {
@@ -77,27 +80,25 @@ struct NotchDrawing {
         return Self(frame: space, layers: [shape])
     }
 
-    /// The same as the device: a piece for each session.
-    private static func strip(_ states: [SessionState], at notch: Notch) -> Self {
+    /// A piece for each session.
+    private static func strip(_ sessions: [SessionStatus], at notch: Notch) -> Self {
         let space = notch.strip(height: 5)
         let spacing: CGFloat = 3
-        let step = (space.width + spacing) / CGFloat(states.count)
+        let step = (space.width + spacing) / CGFloat(sessions.count)
         func edge(_ index: Int) -> CGFloat { (step * CGFloat(index) * 2).rounded() / 2 }
-        let lights = states.enumerated().map { index, state in
+        let lights = sessions.enumerated().map { index, session in
             let light = CAGradientLayer()
             light.startPoint = CGPoint(x: 0, y: 0.5)
             light.endPoint = CGPoint(x: 1, y: 0.5)
             light.frame = CGRect(
                 x: space.minX + edge(index), y: space.minY,
                 width: edge(index + 1) - spacing - edge(index), height: space.height)
-            // A state that stays lit glows from its middle, because a single color looks flat.
+            // It glows from its middle, because a single color looks flat.
             let glow = [(0.15, 0), (0.4, 0), (0.8, 0.04), (1.15, 0.13), (1.3, 0.2), (1.15, 0.13), (0.8, 0.04), (0.4, 0), (0.15, 0)]
-            let levels = motion(state).levels
-            if levels.count > 1 {
-                play(levels.map { $0.map { state.color.screenColor(level: $0) } }, as: "colors", on: light)
-            } else {
-                light.colors = glow.map { state.color.screenColor(level: $0.0, white: $0.1) }
+            let colors = motion(session.state).levels.map { level in
+                glow.map { session.state.color.screenColor(level: $0.0 * level, white: $0.1 * level) }
             }
+            play(colors, as: "colors", on: light, like: session, shift: shift(index))
             return light
         }
         return strip(lights, at: notch)
@@ -106,11 +107,12 @@ struct NotchDrawing {
     // MARK: - Dots
 
     /// A dot for each session.
-    private static func dots(_ states: [SessionState], at notch: Notch) -> Self {
-        let size: CGFloat = 5
+    private static func dots(_ sessions: [SessionStatus], at notch: Notch) -> Self {
+        let space = notch.strip(height: 9)
+        // There is less room above an activity.
+        let size = min(5, space.height - 0.5)
         let step: CGFloat = 8
-        let space = notch.strip(height: size + 4)
-        let width = step * CGFloat(states.count) - (step - size)
+        let width = step * CGFloat(sessions.count) - (step - size)
         let start = ((space.midX - width / 2) * 2).rounded() / 2
         let y = ((space.midY - size / 2) * 2).rounded() / 2
 
@@ -120,12 +122,12 @@ struct NotchDrawing {
         shape.cornerRadius = 4
         shape.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
 
-        let dots = states.enumerated().map { index, state in
+        let dots = sessions.enumerated().map { index, session in
             let dot = CALayer()
             dot.frame = CGRect(x: start + step * CGFloat(index), y: y, width: size, height: size)
             dot.cornerRadius = size / 2
-            // A dot has no room for movement, so it only gets brighter and darker.
-            play(motion(state).levels.map { state.color.screenColor(level: $0[4]) }, as: "backgroundColor", on: dot)
+            let colors = motion(session.state).levels.map { session.state.color.screenColor(level: $0) }
+            play(colors, as: "backgroundColor", on: dot, like: session, shift: shift(index))
             return dot
         }
         return Self(frame: shape.frame, layers: [shape] + dots)
@@ -134,9 +136,12 @@ struct NotchDrawing {
     // MARK: - Outline
 
     /// A line around the camera, with a piece for each session. A piece that just changed swells.
-    private static func outline(_ sessions: [NotchSession], highlight: Highlight, at notch: Notch) -> Self {
-        let line: CGFloat = 2.5
+    private static func outline(
+        _ sessions: [NotchSession], width: Double, highlight: Highlight, at notch: Notch
+    ) -> Self {
         let gap: CGFloat = 1.5
+        // Above an activity, there is only room for a thin one.
+        let line: CGFloat = notch.isPill ? min(width, notch.top - notch.camera.maxY - gap) : width
         let path = outlinePath(notch, distance: gap + line / 2)
         let frame = path.boundingBoxOfPath.insetBy(dx: -line, dy: -line)
 
@@ -145,30 +150,17 @@ struct NotchDrawing {
         back.path = outlinePath(notch, distance: gap + line + 0.5)
         back.fillColor = .black
 
-        // The colors go around this point, counterclockwise from where the line starts.
-        let center = CGPoint(x: notch.camera.midX, y: notch.isPill ? notch.camera.midY : notch.top)
-        let start = notch.isPill ? -Double.pi / 2 : Double.pi
-        func turn(_ part: Double) -> Double {
-            let point = Path(path).trimmedPath(from: 0, to: part).currentPoint ?? center
-            let turn = (atan2(point.y - center.y, point.x - center.x) - start) / (2 * .pi)
-            return turn - turn.rounded(.down)
-        }
-
         let space = sessions.count > 1 ? 6 / length(of: path) : 0
         let share = 1 / Double(sessions.count)
         let lights = sessions.enumerated().map { index, session in
             let state = session.state
-            let from = share * Double(index) + space / 2
-            let to = share * Double(index + 1) - space / 2
-
-            let mask = CAShapeLayer()
-            mask.path = path
-            mask.fillColor = nil
-            mask.strokeColor = .black
-            mask.lineWidth = line
-            mask.lineCap = sessions.count > 1 || !notch.isPill ? .round : .butt
-            mask.strokeStart = from
-            mask.strokeEnd = to
+            let light = CAShapeLayer()
+            light.path = path
+            light.fillColor = nil
+            light.lineWidth = line
+            light.lineCap = sessions.count > 1 || !notch.isPill ? .round : .butt
+            light.strokeStart = share * Double(index) + space / 2
+            light.strokeEnd = share * Double(index + 1) - space / 2
             if let changed = session.changed {
                 let swell = CAKeyframeAnimation(keyPath: "lineWidth")
                 let widths: [CGFloat] = (0..<highlight.ringCount).flatMap { ring in
@@ -176,33 +168,12 @@ struct NotchDrawing {
                     return [line + 4 * strength, line + 1.5 * strength]
                 }
                 swell.values = widths + [line]
-                play(swell, for: highlight.duration, since: changed, on: mask)
+                play(swell, for: highlight.duration, since: changed, on: light)
             }
 
-            let radius = max(frame.width, frame.height)
-            let light = CAGradientLayer()
-            light.type = .conic
-            light.frame = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-            light.bounds.origin = light.frame.origin
-            light.startPoint = CGPoint(x: 0.5, y: 0.5)
-            light.endPoint = notch.isPill ? CGPoint(x: 0.5, y: 0) : CGPoint(x: 0, y: 0.5)
-            light.mask = mask
-
-            var levels = motion(state).levels
-            let count = levels[0].count
-            var turns = (0..<count).map { turn(from + (to - from) * (Double($0) + 0.5) / Double(count)) }
-            if notch.isPill {
-                // The line goes the other way around a pill.
-                turns.reverse()
-                levels = levels.map { $0.reversed() }
-                if sessions.count == 1 {
-                    // It's a full circle, so its ends have to match.
-                    turns = [0] + turns + [1]
-                    levels = levels.map { [($0[0] + $0[count - 1]) / 2] + $0 + [($0[0] + $0[count - 1]) / 2] }
-                }
-            }
-            light.locations = turns.map { $0 as NSNumber }
-            play(levels.map { $0.map { state.color.screenColor(level: $0) } }, as: "colors", on: light)
+            let colors = motion(state).levels.map { state.color.screenColor(level: $0) }
+            let shift = shift(index, around: notch.isPill ? sessions.count : nil)
+            play(colors, as: "strokeColor", on: light, like: session.status, shift: shift)
             return light
         }
         return Self(frame: frame, layers: [back] + lights)
@@ -254,13 +225,10 @@ struct NotchDrawing {
 
     /// Makes the camera's shape longer on its left, with a symbol for each state and how many sessions
     /// are in it. The only style that doesn't depend on telling colors apart.
-    private static func symbols(_ states: [SessionState], at notch: Notch) -> Self {
+    private static func symbols(_ states: [(status: SessionStatus, count: Int)], at notch: Notch) -> Self {
         let camera = notch.camera
         let spacing: CGFloat = 9
-        let groups = SessionState.allCases.reversed().compactMap { state in
-            let count = states.count { $0 == state }
-            return count > 0 ? (state, image(state, count: count)) : nil
-        }
+        let groups = states.map { ($0.status, image($0.status.state, count: $0.count)) }
         let padding: CGFloat = notch.isPill ? 14 : 12
         let width = groups.reduce(padding + spacing - 4) { $0 + $1.1.size.width + spacing } - spacing
 
@@ -272,7 +240,7 @@ struct NotchDrawing {
         if !notch.isPill { shape.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner] }
 
         var x = frame.minX + padding
-        let symbols = groups.map { state, image in
+        let symbols = groups.map { status, image in
             let symbol = CALayer()
             symbol.frame = CGRect(
                 x: x, y: ((camera.midY - image.size.height / 2) * 2).rounded() / 2,
@@ -280,7 +248,7 @@ struct NotchDrawing {
             symbol.contents = image.layerContents(forContentsScale: 2)
             symbol.contentsScale = 2
             x += image.size.width + spacing
-            fade(symbol, like: state)
+            fade(symbol, like: status)
             return symbol
         }
         return Self(frame: frame, layers: [shape] + symbols)
@@ -313,7 +281,7 @@ struct NotchDrawing {
     // MARK: - Glow
 
     /// A soft light around the camera, in the color of the most urgent state.
-    private static func glow(_ state: SessionState, at notch: Notch) -> Self {
+    private static func glow(_ session: SessionStatus, at notch: Notch) -> Self {
         let frame = notch.camera.insetBy(dx: -26, dy: -26)
         // A wide and faint light, and a narrow one that is bright next to the camera.
         let light = CALayer()
@@ -322,7 +290,7 @@ struct NotchDrawing {
         light.sublayers = [(9.0, 3.0), (3.0, 1.0)].map { radius, distance in
             let glow = CALayer()
             glow.shadowPath = outlinePath(notch, distance: distance)
-            glow.shadowColor = state.color.screenColor(level: 1.3)
+            glow.shadowColor = session.state.color.screenColor(level: 1.3)
             glow.shadowOffset = .zero
             glow.shadowRadius = radius
             glow.shadowOpacity = 1
@@ -331,7 +299,7 @@ struct NotchDrawing {
         // Blurs it only once instead of for every frame.
         light.shouldRasterize = true
         light.rasterizationScale = 2
-        fade(light, like: state)
+        fade(light, like: session)
 
         let camera = CAShapeLayer()
         camera.path = outlinePath(notch, distance: 0)
@@ -393,21 +361,30 @@ struct NotchDrawing {
         return motion
     }
 
-    private static func fade(_ layer: CALayer, like state: SessionState) {
-        play(motion(state).levels.map { pow($0[4], 0.5) }, as: "opacity", on: layer)
+    /// How far ahead a session is, in loops. Neighbors are half a loop apart, like on the device. In a
+    /// circle, the last one is also next to the first, so an odd `count` can only get close to that.
+    private static func shift(_ index: Int, around count: Int? = nil) -> Double {
+        guard let count, count > 1 else { return Double(index % 2) / 2 }
+        return Double(index * (count / 2) % count) / Double(count)
     }
 
-    /// Shows the values one after another, forever. A single one just stays.
-    private static func play(_ values: [Any], as key: String, on layer: CALayer) {
+    private static func fade(_ layer: CALayer, like session: SessionStatus) {
+        play(motion(session.state).levels.map { pow($0, 0.5) }, as: "opacity", on: layer, like: session)
+    }
+
+    /// Shows the values one after another, forever, at the pace of a session. A single one just stays.
+    private static func play(
+        _ values: [Any], as key: String, on layer: CALayer, like session: SessionStatus, shift: Double = 0
+    ) {
         layer.setValue(values[0], forKey: key)
         guard values.count > 1 else { return }
         let animation = CAKeyframeAnimation(keyPath: key)
         animation.values = values
-        animation.duration = SessionMotion.duration
+        animation.duration = SessionMotion.duration(isOverdue: session.isOverdue)
         animation.repeatCount = .infinity
         animation.isRemovedOnCompletion = false
         // Always at the same point of the loop, so that sessions stay in step when one of them changes.
-        animation.beginTime = (CACurrentMediaTime() / animation.duration).rounded(.down) * animation.duration
+        animation.beginTime = ((CACurrentMediaTime() / animation.duration).rounded(.down) - shift) * animation.duration
         // At a screen's full rate, macOS would need about five times the processor time for this.
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 15)
         layer.add(animation, forKey: "motion")

@@ -6,33 +6,57 @@ without a device as a preview.
 
 | Color | Session |
 |---|---|
-| Blue, moving | working |
+| Blue, breathing | working |
 | Orange, breathing | needs you: a question or a permission prompt |
 | Green | done, for 3 minutes |
 | Red | stopped by an error, for 10 minutes or until you continue |
 
-Each session gets an equal share of the lights, in the order they became active. When there are more
-sessions than lights, the most urgent ones are shown: error, needs you, working, done.
+Each session gets an equal share of the lights, in the order they became active. The lights of a session
+always change together, and sessions next to each other breathe in turns, so you can tell them apart. When
+there are more sessions than lights, the most urgent ones are shown: error, needs you, working, done.
+
+With many sessions, that gets hard to read. **Device shows: Each state** in the panel divides the lights
+between the states instead, however many sessions are in each. If all of them are working, all lights are
+blue. If some are done, half of the lights are green. The most urgent state comes first, and no light stays
+dark. If the shares can't be equal, the most urgent states get one light more. The Dot shows the two most
+urgent states. This is only about the device and its preview in the panel, not about the camera.
+
+A question that has been open for a minute breathes twice as fast.
 
 On a MacBook, the sessions also show at the camera. **Show at the notch** in the panel picks how, or
 turns it off:
 
 | Style | Shows |
 |---|---|
-| Strip | the same as the device, with a piece for each session |
+| Strip | a strip with a piece for each session |
 | Dots | a dot for each session |
 | Outline | a line around the camera, with a piece for each session |
 | Symbols | a symbol for each state, and how many sessions are in it. It covers some of the menu bar on the left of the camera |
 | Glow | a soft light around the camera, only for the most urgent session |
 
 Strip and Dots are above the camera. If the camera is in a notch that reaches the top edge of the
-screen, they are below it. All of this works without a SidePulse, disappears when there is nothing to
-show, and ignores clicks. Picking a style without any sessions shows a sample for five seconds.
+screen, they are below it. All of this works without a SidePulse and disappears when there is nothing to
+show. Picking a style without any sessions shows a sample for five seconds.
+
+When macOS shows something of its own at the camera, such as the music that is playing or an app that uses
+the keyboard, the lights go around that. A click there opens it instead of a session, but resting the pointer
+on it still opens the list of sessions. While it's open in its large size, the lights and the list are hidden.
+**Outline width** in the panel goes from 1.5 to 5 points, but around such an activity there is only room for 3.5.
+
+Click the camera to open the most urgent session, and of several equally urgent ones the one with the
+latest news. In the Claude and ChatGPT apps, that shows the session itself. For Antigravity, and for
+sessions in a terminal or an editor, it only brings that app to the front. The lights around the camera
+let clicks through.
+
+Rest the pointer on the camera for a list of all active sessions, most urgent first, with their project,
+their state and how long they have been in it. Click one to open it. The list closes when the pointer
+leaves. ChatGPT and Antigravity run all their sessions in one process, so those only show the app's name.
 
 When a session finishes, fails or needs you, rings in its new color spread from the camera for eight
 seconds, in every style. In the outline, its piece also swells. **Highlight changes** in the panel sets
 how long that lasts, which changes get it and how big the rings are, or turns it off. Every choice shows
-a sample. If the Mac is set to reduce motion, the rings stay in place and only fade.
+a sample. If the Mac is set to reduce motion, the rings stay in place and only fade. A question that is
+still open after five minutes gets its rings once more.
 
 PulseLab lives in the menu bar and has no Dock icon. Click its icon for the switches, the brightness
 and the power button. If the icon is hidden, open the app again to show the panel. Quitting turns the
@@ -77,6 +101,23 @@ replies are left out, and nothing is stored.
 - `SessionLights` turns those states into a program for the lights.
 - `SessionMotion` samples that program once, `NotchDrawing` turns the result into animations in the
   picked `NotchStyle`, and macOS plays them at the notch without waking the app.
+- `SessionOpener` opens a session or its app. `claude://resume`, the link that shows a session in Claude,
+  isn't documented. It would take over a session that runs in a terminal, so it's only used for those that
+  run in Claude itself.
+- `SessionProcess` finds the app that a session's process belongs to, and its project from the folder it
+  runs in. That isn't stored either.
+- macOS keeps the pointer's events on the camera for itself, so `CameraPointer` watches for them instead of
+  using a window. While there are sessions, every movement of the pointer wakes the app for a moment.
+  `CameraPanel` is the list.
+- `CameraActivity` finds out what macOS shows at the camera, and how wide it is. macOS doesn't tell, but it
+  keeps clicks there for itself, and an app may ask which window would get a click. PulseLab asks about a few
+  points ten times a second while there are sessions, and about all of it twice a second or after a change. The height and the border are measured on macOS 27.3 and fixed. The
+  camera's own pill also grows and leans towards the pointer, but that is no activity.
+- `CameraHover` makes the lights do the same as that pill. What macOS claims only changes in whole points, so
+  following it looks jerky. Instead, it starts the same spring, with numbers fitted to a recording. An
+  activity's pill does it too, but less, so while the pointer is there its size isn't updated for that.
+- `Transitions` moves the lights along when an activity comes, goes or changes, and fades everything else, in
+  0.2 seconds at most. If the Mac is set to reduce motion, it only fades.
 
 What the apps don't report:
 

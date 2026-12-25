@@ -20,10 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private lazy var panel = MenuBarPanel(PanelView(model: model))
     private lazy var notchLights = NotchLights(model)
+    private lazy var cameraPointer = CameraPointer(model)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = panel
         _ = notchLights
+        _ = cameraPointer
         // Until it's set up, show where the app is.
         if model.connectedApps.isEmpty { panel.show() }
     }

@@ -21,6 +21,11 @@ private func antigravity(
         tool: tool, call: call, limit: limit, reason: reason, idle: idle)
 }
 
+private extension SessionBoard {
+    func states(at now: Date = .now) -> [SessionState] { statuses(at: now).map(\.state) }
+    func mostUrgent(at now: Date) -> SessionAddress? { byUrgency(at: now).first?.address }
+}
+
 struct SessionBoardTests {
     private let start = Date(timeIntervalSinceReferenceDate: 0)
 
@@ -72,6 +77,63 @@ struct SessionBoardTests {
         // The same again isn't.
         let again = name == "PreToolUse" ? "Notification" : name
         #expect(isNews(after: [event("UserPromptSubmit"), event(name), event(again)], later: [0]) == [false])
+    }
+
+    @Test(arguments: [("PreToolUse", true), ("Stop", false), ("StopFailure", false)])
+    func onlyAnOpenQuestionBecomesOverdue(name: String, isQuestion: Bool) {
+        var board = SessionBoard()
+        for name in ["UserPromptSubmit", name] { board.apply(event(name), at: start) }
+        #expect([59.9, 60, 3600].map { board.statuses(at: start + $0)[0].isOverdue } == [false, isQuestion, isQuestion])
+        // It's news once more after five minutes, but not all the time.
+        #expect(isNews(after: [event("UserPromptSubmit"), event(name)], later: [299.9, 300, 307.9, 308, 600])
+            == [false, isQuestion, isQuestion, false, false])
+        board.apply(event("UserPromptSubmit"), at: start + 100)
+        #expect(board.statuses(at: start + 3600) == [SessionStatus(.working)])
+    }
+
+    @Test func opensTheMostUrgentSession() {
+        var board = SessionBoard()
+        #expect(board.mostUrgent(at: start) == nil)
+        func open(after name: String, _ session: String, at time: TimeInterval) -> String? {
+            board.apply(event(name, session), at: start + time)
+            return board.mostUrgent(at: start + time)?.id
+        }
+        #expect(open(after: "UserPromptSubmit", "a", at: 0) == "a")
+        #expect(open(after: "UserPromptSubmit", "b", at: 1) == "b")
+        #expect(open(after: "Stop", "a", at: 2) == "b")
+        #expect(open(after: "PreToolUse", "b", at: 3) == "b")
+        // Of two questions, the one that rang last.
+        #expect(open(after: "PreToolUse", "c", at: 60) == "c")
+        #expect(board.mostUrgent(at: start + 303)?.id == "b")
+        #expect(board.mostUrgent(at: start + 360)?.id == "c")
+        #expect(open(after: "PostToolBatch", "c", at: 361) == "b")
+    }
+
+    @Test func listsTheMostUrgentFirst() {
+        var board = SessionBoard()
+        for (name, session) in [("Stop", "a"), ("UserPromptSubmit", "b"), ("StopFailure", "c"), ("PreToolUse", "d")] {
+            board.apply(event(name, session), at: start)
+        }
+        #expect(board.byUrgency(at: start + 1).map(\.address.id) == ["c", "d", "b", "a"])
+    }
+
+    @Test func tellsHowLongASessionIsInItsState() {
+        var board = SessionBoard()
+        func since(_ event: HookEvent?, at time: TimeInterval) -> TimeInterval? {
+            if let event { board.apply(event, at: start + time) }
+            return board.byUrgency(at: start + time).first?.since.timeIntervalSince(start)
+        }
+        #expect(since(codex("UserPromptSubmit"), at: 0) == 0)
+        #expect(since(codex("PreModelRequest"), at: 10) == 0)
+        // A failed request isn't an error until Codex gives up, so it's still the same work.
+        #expect(since(codex("PostModelRequest", status: "failed"), at: 20) == 0)
+        #expect(since(codex("PreModelRequest"), at: 22) == 0)
+        #expect(since(codex("PermissionRequest"), at: 30) == 30)
+        // The reminder is news, but the question is as old as before.
+        #expect(since(nil, at: 400) == 30)
+        #expect(since(codex("PreModelRequest"), at: 410) == 410)
+        #expect(since(codex("Stop"), at: 420) == 420)
+        #expect(since(codex("UserPromptSubmit"), at: 430) == 430)
     }
 
     @Test func workingIsNoNews() {
@@ -219,6 +281,36 @@ struct SessionBoardTests {
     }
 }
 
+struct ProjectNameTests {
+    @Test(arguments: [
+        ("/Users/me/src/shop", "shop"), ("/Users/me/src/shop/.claude/worktrees/eager-fox-1a2b", "shop"),
+        ("/Volumes/Work/site/", "site"), ("/", nil), ("/Users/me", nil),
+        ("/Users/me/Library/Application Support/Claude/scratch-1", nil),
+    ])
+    func comesFromTheFolder(folder: String, name: String?) {
+        #expect(projectName(of: folder, home: "/Users/me") == name)
+    }
+}
+
+struct AgentAppTests {
+    @Test func linksToASession() {
+        #expect(AgentApp.claude.link(to: "0a-1")?.url.absoluteString == "claude://resume?session=0a-1")
+        #expect(AgentApp.codex.link(to: "0a-1")?.url.absoluteString == "codex://threads/0a-1")
+        #expect(AgentApp.antigravity.link(to: "0a-1") == nil)
+        for id in ["", "a&b=c", "../settings", "a b"] { #expect(AgentApp.codex.link(to: id) == nil) }
+    }
+}
+
+private extension SessionLights {
+    @MainActor static func program(for states: [SessionState], ledCount: Int, brightness: Int = 255) -> String {
+        program(for: states.map { SessionStatus($0) }, ledCount: ledCount, brightness: brightness)
+    }
+
+    static func shown(_ states: [SessionState], ledCount: Int) -> [SessionState] {
+        shown(states, ledCount: ledCount) { $0 }
+    }
+}
+
 @MainActor
 struct SessionLightsTests {
     @Test func dividesAPro() {
@@ -249,9 +341,12 @@ struct SessionLightsTests {
             // Every mix of states for this many sessions, up to order.
             func check(_ states: [SessionState]) {
                 guard states.count < count else {
-                    let program = SessionLights.program(for: states, ledCount: ledCount, brightness: 128)
-                    #expect(program.utf8.count <= LEDProgram.maxBytes)
-                    #expect(engine.run(program, at: 0) == nil, "\(program)")
+                    for isOverdue in [false, true] {
+                        let sessions = states.map { SessionStatus($0, isOverdue: isOverdue && $0 == .waiting) }
+                        let program = SessionLights.program(for: sessions, ledCount: ledCount, brightness: 128)
+                        #expect(program.utf8.count <= LEDProgram.maxBytes)
+                        #expect(engine.run(program, at: 0) == nil, "\(program)")
+                    }
                     return
                 }
                 for next in SessionState.allCases where next >= states.last ?? .done { check(states + [next]) }
@@ -272,8 +367,88 @@ struct SessionLightsTests {
         }
     }
 
+    /// Several sessions in the same state are the hardest to tell apart.
+    @Test(arguments: [SessionState.working, .waiting], 1...8)
+    func lightsOfASessionChangeTogether(state: SessionState, count: Int) {
+        let engine = LEDEngine(ledCount: 8)
+        engine.run(SessionLights.program(for: Array(repeating: state, count: count), ledCount: 8), at: 0)
+        let segments = SessionLights.segments(count, ledCount: 8)
+        for time in stride(from: 0, through: 6000, by: 50) {
+            let pixels = engine.pixels(at: time)
+            #expect(segments.allSatisfy { Set(pixels[$0]).count == 1 })
+        }
+        // Halfway through a loop, every other session is bright and those between them are dim.
+        let pixels = engine.pixels(at: SessionLights.loop * 7 / 2)
+        for (index, lights) in segments.enumerated() {
+            let level = pixels[lights.lowerBound].peak / state.color.peak
+            #expect(index.isMultiple(of: 2) ? level > 0.95 : level < 0.3)
+        }
+    }
+
+    @Test func anOverdueQuestionBreathesTwiceAsFast() {
+        let engine = LEDEngine(ledCount: 8)
+        let sessions = [SessionStatus(.waiting, isOverdue: true), SessionStatus(.waiting)]
+        engine.run(SessionLights.program(for: sessions, ledCount: 8), at: 0)
+        let levels = stride(from: 2000, to: 4000, by: 500).map { time in
+            let pixels = engine.pixels(at: time)
+            return [pixels[0], pixels[7]].map { ($0.peak / SessionState.waiting.color.peak * 10).rounded() / 10 }
+        }
+        #expect(levels.map { $0[0] > 0.8 } == [false, true, false, true])
+        #expect(levels.map { $0[1] > 0.8 } == [true, false, false, false])
+    }
+
     @Test func noSessionsMeansOff() {
-        #expect(SessionLights.program(for: [], ledCount: 8) == "off")
+        for division in SessionLights.Division.allCases {
+            #expect(SessionLights.program(for: [SessionStatus](), dividedBy: division, ledCount: 8) == "off")
+        }
+    }
+
+    @Test func sharesUseEveryLight() {
+        #expect((1...4).map { SessionLights.shares($0, ledCount: 8).map(\.count) } == [[8], [4, 4], [3, 3, 2], [2, 2, 2, 2]])
+        #expect((1...2).map { SessionLights.shares($0, ledCount: 2).map(\.count) } == [[2], [1, 1]])
+        for count in 1...8 { #expect(SessionLights.shares(count, ledCount: 8).flatMap(Array.init) == Array(0..<8)) }
+    }
+
+    @Test func onlyTheStatesMatterWhenTheyShareTheLights() {
+        func program(_ states: [SessionState]) -> String {
+            SessionLights.program(for: states.map { SessionStatus($0) }, dividedBy: .states, ledCount: 8)
+        }
+        #expect(program([.working]) == program([.working, .working, .working, .working, .working]))
+        #expect(program([.working, .done]) == program([.done, .working, .done, .done, .working]))
+        #expect(program([.working]) != program([.working, .done]))
+        // One overdue question is enough.
+        let questions = [SessionStatus(.waiting), SessionStatus(.waiting, isOverdue: true)]
+        #expect(SessionLights.program(for: questions, dividedBy: .states, ledCount: 8)
+            == SessionLights.program(for: [SessionStatus(.waiting, isOverdue: true)], dividedBy: .states, ledCount: 8))
+    }
+
+    /// Every mix of states: no light is ever dark, and each has the color of its state, most urgent first.
+    @Test(arguments: [2, 8], [false, true])
+    func statesShareAllLights(ledCount: Int, isOverdue: Bool) {
+        for mix in 1..<16 {
+            let engine = LEDEngine(ledCount: ledCount)
+            let states = SessionState.allCases.filter { mix & 1 << $0.rawValue != 0 }
+            let sessions = (states + states).map { SessionStatus($0, isOverdue: isOverdue && $0 == .waiting) }
+            let program = SessionLights.program(for: sessions, dividedBy: .states, ledCount: ledCount, brightness: 128)
+            #expect(program.utf8.count <= LEDProgram.maxBytes)
+            #expect(engine.run(program, at: 0) == nil, "\(program)")
+            let shown = states.sorted(by: >).prefix(ledCount)
+            let shares = SessionLights.shares(shown.count, ledCount: ledCount)
+            for time in stride(from: 0, through: 6000, by: 100) {
+                let pixels = engine.pixels(at: time)
+                for (state, lights) in zip(shown, shares) {
+                    #expect(Set(pixels[lights]).count == 1)
+                    let pixel = pixels[lights.lowerBound]
+                    #expect(pixel != .black)
+                    switch state {
+                    case .working: #expect(pixel.blue > pixel.green && pixel.red == 0)
+                    case .waiting: #expect(pixel.red > pixel.green && pixel.green > 0 && pixel.blue == 0)
+                    case .done: #expect(pixel.green > 0 && pixel.red == 0 && pixel.blue == 0)
+                    case .error: #expect(pixel.red > 0 && pixel.green == 0 && pixel.blue == 0)
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -61,11 +61,28 @@ final class AppModel {
             if manualProgram != nil { sendControls() } else { updateLights() }
         }
     }
+    /// What the lights of the device stand for. The camera shows sessions either way.
+    var division = UserDefaults.standard.string(forKey: "division").flatMap(SessionLights.Division.init) ?? .sessions {
+        didSet {
+            UserDefaults.standard.set(division.rawValue, forKey: "division")
+            updateLights()
+        }
+    }
     /// How to show the sessions at the notch, or nil to not show them there.
     var notchStyle = UserDefaults.standard.string(forKey: "notchStyle").map(NotchStyle.init) ?? .strip {
         didSet {
             UserDefaults.standard.set(notchStyle?.rawValue ?? "off", forKey: "notchStyle")
-            if states.isEmpty || manualProgram != nil { showNotchSample() } else { notchSample = nil }
+            if statuses.isEmpty || manualProgram != nil { showNotchSample() } else { notchSample = nil }
+        }
+    }
+    /// How thick the outline is, in points.
+    static let outlineWidths = 1.5...5.0
+    var outlineWidth = UserDefaults.standard.object(forKey: "outlineWidth") as? Double ?? 2.5 {
+        didSet {
+            guard outlineWidth != oldValue else { return }
+            UserDefaults.standard.set(outlineWidth, forKey: "outlineWidth")
+            // Without a change, because a piece that just changed is thicker for a moment.
+            if notchSessions.isEmpty || notchSample != nil { showNotchSample(isNews: false) }
         }
     }
     /// How it draws attention to a change.
@@ -82,12 +99,20 @@ final class AppModel {
     }
     /// Nil without a notch, such as while the lid is closed.
     private(set) var notch = NSScreen.notch
+    /// What macOS shows at the camera of its own. The lights go around it.
+    private(set) var cameraActivity = CameraActivity.none
+    @ObservationIgnored private var lastCameraChange = ContinuousClock.now
+    /// Where the pointer is while it's on the camera, or on what macOS shows there.
+    var pointerOnCamera: CGPoint? {
+        didSet { lastHover = .now }
+    }
+    @ObservationIgnored private var lastHover = ContinuousClock.now
     /// Made-up sessions that show a style when there are no real ones.
     private var notchSample: [NotchSession]?
     @ObservationIgnored private var notchSampleEnd: Task<Void, Never>?
     /// What to show there. The device's brightness doesn't matter for it.
     var notchSessions: [NotchSession] {
-        isOn && notchStyle != nil ? notchSample ?? zip(states, news).map(NotchSession.init) : []
+        isOn && notchStyle != nil ? notchSample ?? zip(statuses, news).map(NotchSession.init) : []
     }
     /// What to show there instead while the Debug window controls the lights: the same as the device.
     var notchPixels: [RGB]? {
@@ -98,8 +123,12 @@ final class AppModel {
     /// The apps that do. The hooks in their settings are the only record of this.
     private(set) var connectedApps: Set<AgentApp> = []
     @ObservationIgnored private var sessions = SessionBoard()
-    private var states: [SessionState] = []
+    private var statuses: [SessionStatus] = []
     private var news: [Date?] = []
+    private var entries: [SessionEntry] = []
+    /// The sessions that can be opened at the camera, most urgent first. Without lights there, it's just a
+    /// camera.
+    var listedSessions: [SessionEntry] { isOn && notchStyle != nil ? entries : [] }
     /// The hooks that Codex has run. It ignores new or changed ones until the user approves them.
     private var approvedHooks = UserDefaults.standard.string(forKey: "approvedCodexHooks") {
         didSet { UserDefaults.standard.set(approvedHooks, forKey: "approvedCodexHooks") }
@@ -114,7 +143,8 @@ final class AppModel {
         guard isOn else { return LEDProgram.off }
         if let manualProgram { return manualProgram }
         guard !connectedApps.isEmpty else { return LEDProgram.off }
-        return SessionLights.program(for: states, ledCount: ledCount, brightness: Int(brightness.rounded()))
+        return SessionLights.program(
+            for: statuses, dividedBy: division, ledCount: ledCount, brightness: Int(brightness.rounded()))
     }
 
     // Manual control, in the Debug window
@@ -170,6 +200,7 @@ final class AppModel {
         Task { await keepAwake() }
         Task { await followSessions() }
         Task { await updateSessions() }
+        Task { await followCameraActivity() }
         Task {
             let changes = NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification)
             for await _ in changes.map({ _ in }) { notch = NSScreen.notch }
@@ -246,25 +277,73 @@ final class AppModel {
         }
     }
 
+    /// There is nothing that tells about it, so this has to look all the time. It only takes a moment.
+    private func followCameraActivity() async {
+        var lastLook = ContinuousClock.now
+        while !Task.isCancelled {
+            guard !notchSessions.isEmpty || notchPixels != nil else {
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
+            // Follows it while it grows or shrinks.
+            var isMoving: Bool { lastCameraChange.duration(to: .now) < .milliseconds(400) }
+            if isMoving || lastLook.duration(to: .now) > .milliseconds(500) || notch?.isShowing(cameraActivity) == false {
+                updateCameraActivity()
+                lastLook = .now
+            }
+            try? await Task.sleep(for: .milliseconds(isMoving ? 16 : 100), tolerance: .milliseconds(isMoving ? 0 : 20))
+        }
+    }
+
+    func updateCameraActivity() {
+        let latest = notch?.activity ?? .none
+        guard latest != cameraActivity else { return }
+        // `CameraHover` does what the pointer does to it, until it's back to normal.
+        let isHovered = pointerOnCamera != nil || lastHover.duration(to: .now) < .milliseconds(600)
+        // While it really changes, that is in every look.
+        let isSettled = lastCameraChange.duration(to: .now) > .milliseconds(100)
+        if isHovered, isSettled, latest.isSame(as: cameraActivity) { return }
+        cameraActivity = latest
+        lastCameraChange = .now
+    }
+
     private func changeSessions(_ change: (inout SessionBoard) -> Void) {
         change(&sessions)
-        let new = sessions.states()
+        let new = sessions.statuses()
         let latest = sessions.news(of: highlight.states, lasting: highlight.duration)
         if latest != news { news = latest }
-        guard new != states else { return }
-        states = new
+        let list = sessions.byUrgency()
+        if list != entries { entries = list }
+        guard new != statuses else { return }
+        // Nobody looked while there was nothing to show.
+        if statuses.isEmpty { updateCameraActivity() }
+        statuses = new
         notchSample = nil
-        record("Sessions: " + (states.isEmpty ? "none" : states.map { "\($0)" }.joined(separator: ", ")))
+        let names = statuses.map { $0.isOverdue ? "\($0.state) for long" : "\($0.state)" }
+        record("Sessions: " + (names.isEmpty ? "none" : names.joined(separator: ", ")))
         manualProgram = nil
         updateLights()
     }
 
+    func open(_ session: SessionAddress) {
+        Task {
+            do {
+                try await SessionOpener.open(session)
+                record("Opened a \(session.app.name) session")
+            } catch {
+                record("Couldn't open the \(session.app.name) session: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Shows for a moment what the notch looks like when a session changes to a state.
-    private func showNotchSample(of state: SessionState = .waiting) {
+    private func showNotchSample(of state: SessionState = .waiting, isNews: Bool = true) {
+        updateCameraActivity()
+        let isNews = isNews && highlight.isOn && highlight.states.contains(state)
         notchSample = [
-            NotchSession(state: .working),
-            NotchSession(state: state, changed: highlight.isOn && highlight.states.contains(state) ? .now : nil),
-            NotchSession(state: .done),
+            NotchSession(status: SessionStatus(.working)),
+            NotchSession(status: SessionStatus(state), changed: isNews ? .now : nil),
+            NotchSession(status: SessionStatus(.done)),
         ]
         notchSampleEnd?.cancel()
         notchSampleEnd = Task {

@@ -125,25 +125,105 @@ struct DeviceTests {
     }
 }
 
+struct CameraActivityTests {
+    private let camera = CGRect(x: 997.5, y: 1300, width: 69, height: 37.5)
+
+    private func activity(claimed: [CGRect]) -> CameraActivity {
+        CameraActivity(camera: camera, top: 1347) { point in claimed.contains { $0.contains(point) } }
+    }
+
+    private func area(_ left: CGFloat, _ right: CGFloat, height: CGFloat = 47) -> CGRect {
+        CGRect(x: left, y: 1347 - height, width: right - left, height: height)
+    }
+
+    @Test func theCameraAloneIsNone() {
+        #expect(activity(claimed: [area(997, 1067.75)]) == .none)
+        #expect(activity(claimed: []) == .none)
+        // Some other window that covers the menu bar or the whole screen.
+        #expect(activity(claimed: [area(0, 2064)]) == .none)
+        #expect(activity(claimed: [area(0, 2064, height: 1347)]) == .none)
+    }
+
+    /// The largest that macOS 27.3 claimed while a real pointer was on the camera.
+    @Test func thePillGrowsUnderThePointerWithoutAnActivity() {
+        #expect(activity(claimed: [area(1032 - 42.5, 1032 + 43, height: 51.75)]) == .none)
+    }
+
+    /// What macOS 27.3 claimed for a notice without a pointer, and with one at its left and right end.
+    @Test func thePointerDoesNotChangeAnActivity() {
+        let resting = activity(claimed: [area(1032 - 67.5, 1032 + 61)])
+        let hovered = [
+            activity(claimed: [area(1032 - 71.5, 1032 + 63, height: 49.75)]),
+            activity(claimed: [area(1032 - 69.5, 1032 + 66, height: 49.75)]),
+        ]
+        for hovered in hovered { #expect(hovered != resting && hovered.isSame(as: resting)) }
+        // Something else in it, nothing, and open.
+        #expect(!activity(claimed: [area(1032 - 67.5, 1032 + 76)]).isSame(as: resting))
+        #expect(!CameraActivity.none.isSame(as: resting))
+        #expect(!CameraActivity.expanded.isSame(as: resting))
+    }
+
+    @Test func aQuickLookNoticesChanges() {
+        let shapes: [[CGRect]] = [
+            [area(997, 1067.5)], [area(1032 - 67.5, 1032 + 61)], [area(958, 1103)], [area(1032 - 140, 1032 + 140, height: 164)],
+        ]
+        for (index, shown) in shapes.enumerated() {
+            let last = activity(claimed: shown)
+            for (other, claimed) in shapes.enumerated() {
+                let isCurrent = last.isCurrent(camera: camera) { point in claimed.contains { $0.contains(point) } }
+                // The second and third are similar, but not the same.
+                #expect(isCurrent == (index == other), "\(index) \(other)")
+            }
+        }
+        // Not the pointer.
+        let hovered = area(1032 - 42.5, 1032 + 43, height: 51.75)
+        #expect(CameraActivity.none.isCurrent(camera: camera) { hovered.contains($0) })
+        let swollen = area(1032 - 71.5, 1032 + 66, height: 49.75)
+        #expect(activity(claimed: shapes[1]).isCurrent(camera: camera) { swollen.contains($0) })
+    }
+
+    /// The sizes are from macOS 27.3 while music played.
+    @Test func findsTheVisiblePill() throws {
+        guard case .compact(let pill) = activity(claimed: [area(958, 1103)]) else { throw CancellationError() }
+        #expect(abs(pill.minX - 955.5) <= 0.5 && abs(pill.maxX - 1104.5) <= 1)
+        #expect(pill.minY == 1297.5 && pill.maxY == 1342)
+    }
+
+    @Test func includesASecondOneNextToIt() throws {
+        guard case .compact(let pill) = activity(claimed: [area(958, 1103), area(1112, 1150)]) else { throw CancellationError() }
+        #expect(abs(pill.maxX - 1152.5) <= 1)
+    }
+
+    @Test func noticesWhenItOpens() {
+        #expect(activity(claimed: [area(860, 1204, height: 160)]) == .expanded)
+    }
+}
+
 @MainActor
 struct SessionMotionTests {
     @Test(arguments: SessionState.allCases)
     func repeatsSmoothly(state: SessionState) {
         let levels = SessionMotion(state).levels
-        #expect(levels.allSatisfy { $0.count == 8 && $0.allSatisfy { (0...1.01).contains($0) } })
+        #expect(levels.allSatisfy { (0...1.01).contains($0) })
         // The end of a loop leads into its start, without a jump or a dark moment.
-        #expect(zip(levels.first!, levels.last!).allSatisfy { abs($0 - $1) < 0.05 })
-        #expect(levels.joined().min()! > 0.1)
+        #expect(abs(levels.first! - levels.last!) < 0.05)
+        #expect(levels.min()! > 0.1)
     }
 
     @Test func movesLikeTheDevice() {
-        #expect(SessionMotion(.done).levels == [Array(repeating: 1, count: 8)])
-        #expect(SessionMotion(.error).levels.count == 1)
+        #expect(SessionMotion(.done).levels == [1])
+        #expect(SessionMotion(.error).levels == [1])
 
-        // Work travels from the first light to the last. A question makes them all breathe together.
-        let working = SessionMotion(.working).levels
-        func brightest(_ light: Int) -> Int { working.indices.max { working[$0][light] < working[$1][light] }! }
-        #expect(brightest(0) < brightest(4) && brightest(4) < brightest(7))
-        #expect(SessionMotion(.waiting).levels.allSatisfy { Set($0).count == 1 })
+        // The next session on the device is half a loop ahead, which is how the notch shows it.
+        for state in [SessionState.working, .waiting] {
+            let levels = SessionMotion(state).levels
+            #expect(levels[20] > 0.95 && levels[0] < 0.3)
+            let engine = LEDEngine(ledCount: 8)
+            engine.run(SessionLights.program(for: [SessionStatus(state), SessionStatus(state)], ledCount: 8), at: 0)
+            for step in 0..<40 {
+                let level = engine.pixels(at: 2000 + step * 50)[7].peak / state.color.peak
+                #expect(abs(level - levels[(step + 20) % 40]) < 0.05)
+            }
+        }
     }
 }

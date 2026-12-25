@@ -23,6 +23,18 @@ public enum AgentApp: String, CaseIterable, Decodable, Identifiable, Sendable {
         }
     }
 
+    /// The desktop app, if it can show a session by its ID, and the link that does that. It's only for
+    /// sessions that run in that app: Claude would take over one that runs in a terminal.
+    public func link(to session: String) -> (bundleID: String, url: URL)? {
+        // Anything else isn't a session's ID.
+        guard session.wholeMatch(of: /[0-9A-Za-z-]+/) != nil else { return nil }
+        return switch self {
+        case .claude: URL(string: "claude://resume?session=\(session)").map { ("com.anthropic.claudefordesktop", $0) }
+        case .codex: URL(string: "codex://threads/\(session)").map { ("com.openai.codex", $0) }
+        case .antigravity: nil
+        }
+    }
+
     /// Whether the app has been used on this Mac.
     public var isAvailable: Bool {
         FileManager.default.fileExists(atPath: hooksFile.deletingLastPathComponent().path)

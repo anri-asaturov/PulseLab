@@ -36,7 +36,13 @@ struct PanelView: View {
                             Divider()
                             ForEach(NotchStyle.allCases) { Text($0.name).tag(Optional($0)) }
                         }
-                        .help("Glow shows only the most urgent session. The other styles show all of them.")
+                        .help("Glow shows only the most urgent session. The other styles show all of them. Rest the pointer on the camera for a list, or click it to open the most urgent session.")
+                        if model.notchStyle == .outline {
+                            SliderRow(
+                                title: "Outline width",
+                                value: Binding { model.outlineWidth } set: { model.outlineWidth = ($0 * 2).rounded() / 2 },
+                                range: AppModel.outlineWidths, label: "\(model.outlineWidth.formatted()) pt")
+                        }
                         LabeledContent("Highlight changes") {
                             Menu(model.highlight.isOn ? Highlight.name(model.highlight.duration) : "Off") {
                                 HighlightMenu(highlight: $model.highlight)
@@ -46,6 +52,11 @@ struct PanelView: View {
                         .disabled(model.notchStyle == nil)
                         .help("Draws attention at the notch when a session finishes, fails or needs you")
                     }
+                    Picker("Device shows", selection: $model.division) {
+                        Text("Each session").tag(SessionLights.Division.sessions)
+                        Text("Each state").tag(SessionLights.Division.states)
+                    }
+                    .help("Each session gets its own lights, or all sessions in the same state share them. That's easier to read when there are many.")
                     SliderRow(
                         title: "Device brightness", value: $model.brightness, range: 0...255,
                         label: (model.brightness / 255).formatted(.percent.precision(.fractionLength(0))))
@@ -121,8 +132,8 @@ struct HighlightMenu: View {
         }
         .pickerStyle(.inline)
         Section("Which changes") {
-            ForEach(Legend.names.filter { Highlight.allStates.contains($0.0) }, id: \.0) { state, name in
-                Toggle(name, isOn: Binding { highlight.states.contains(state) } set: { isOn in
+            ForEach(Legend.states.filter(Highlight.allStates.contains), id: \.self) { state in
+                Toggle(state.name, isOn: Binding { highlight.states.contains(state) } set: { isOn in
                     if isOn { highlight.states.insert(state) } else { highlight.states.remove(state) }
                 })
             }
@@ -142,18 +153,27 @@ private extension Highlight {
     }
 }
 
+extension SessionState {
+    var name: String {
+        switch self {
+        case .working: "Working"
+        case .waiting: "Needs you"
+        case .done: "Done"
+        case .error: "Error"
+        }
+    }
+}
+
 /// Which color means what.
 private struct Legend: View {
-    static let names: [(SessionState, String)] = [
-        (.working, "Working"), (.waiting, "Needs you"), (.done, "Done"), (.error, "Error"),
-    ]
+    static let states: [SessionState] = [.working, .waiting, .done, .error]
 
     var body: some View {
         HStack(spacing: 16) {
-            ForEach(Self.names, id: \.0) { state, name in
+            ForEach(Self.states, id: \.self) { state in
                 HStack(spacing: 6) {
                     Circle().fill(Color(state.color)).frame(width: 8, height: 8)
-                    Text(name)
+                    Text(state.name)
                 }
             }
         }
