@@ -33,14 +33,11 @@ public enum SessionLights {
         case states
     }
 
-    /// One loop of all animations, in milliseconds. They share it because a program repeats as a whole.
-    static let loop = 2000
-
     public static func program(
         for sessions: [SessionStatus], dividedBy division: Division = .sessions, ledCount: Int,
         brightness: Int = LEDProgram.fullBrightness
-    ) -> String {
-        guard !sessions.isEmpty else { return LEDProgram.off }
+    ) -> LEDProgram {
+        guard !sessions.isEmpty else { return .off(ledCount: ledCount) }
         let parts = switch division {
         case .sessions: shown(sessions, ledCount: ledCount, state: \.state)
         case .states: states(of: sessions).prefix(ledCount).map(\.status)
@@ -49,31 +46,20 @@ public enum SessionLights {
         case .sessions: segments(parts.count, ledCount: ledCount)
         case .states: shares(parts.count, ledCount: ledCount)
         }
-        var pixels = Array(repeating: RGB.black, count: ledCount)
-        // What the lights do in the first and in the second half of a loop.
-        var halves: [[String]] = [[], []]
-
-        for (index, (part, lights)) in zip(parts, segments).enumerated() {
+        var lights = Array(repeating: LEDProgram.Light(), count: ledCount)
+        for (index, (part, segment)) in zip(parts, segments).enumerated() {
             let color = part.state.color
-            guard let low = part.state.low else {
-                for light in lights { pixels[light] = color }
-                continue
+            let light = if let low = part.state.low {
+                // Every other part starts bright and dims first.
+                index.isMultiple(of: 2)
+                    ? LEDProgram.Light(rest: low, peak: color, isFast: part.isOverdue)
+                    : LEDProgram.Light(rest: color, peak: low, isFast: part.isOverdue)
+            } else {
+                LEDProgram.Light(rest: color)
             }
-            // Every other part starts bright and dims first.
-            let (rest, peak) = index.isMultiple(of: 2) ? (low, color) : (color, low)
-            // A cosine goes to a color. A pulse also goes back, so an overdue question breathes twice.
-            let steps = part.isOverdue
-                ? Array(repeating: "\(peak.hex) \(loop / 2)ms pulse", count: 2)
-                : [peak, rest].map { "\($0.hex) \(loop / 2)ms cosine" }
-            for light in lights {
-                pixels[light] = rest
-                for (half, step) in steps.enumerated() { halves[half].append("\(light):\(step)") }
-            }
+            for index in segment { lights[index] = light }
         }
-
-        let still = pixels.map(\.hex).joined(separator: " ")
-        return LEDProgram.lines(
-            brightness, halves[0].isEmpty ? [still] : [still] + halves.map { $0.joined(separator: ";") } + ["repeat"])
+        return LEDProgram(lights, brightness: brightness)
     }
 
     /// The sessions that get lights when there are more of them than lights.

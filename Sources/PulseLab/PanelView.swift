@@ -4,7 +4,6 @@ import SwiftUI
 /// Everything needed day to day, shown below the menu bar icon.
 struct PanelView: View {
     @Bindable var model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,11 +90,6 @@ struct PanelView: View {
                 Button("Eject Device") { Task { await model.eject() } }
                     .disabled(model.device == nil)
                 Divider()
-                Button("Debug") {
-                    openWindow(id: "debug")
-                    NSApp.activate()
-                }
-                Divider()
                 Button("Quit PulseLab") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
             } label: {
@@ -118,6 +112,26 @@ struct PanelView: View {
         .imageScale(.large)
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+}
+
+private struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let label: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: $value, in: range) { Text(title) }
+                    .labelsHidden()
+                Text(label)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .trailing)
+            }
+        }
     }
 }
 

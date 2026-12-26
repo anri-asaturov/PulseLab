@@ -1,90 +1,70 @@
 import Foundation
 
-/// Builds the text programs that a SidePulse plays when they are written to its LEDS.LED file.
-/// The language is documented at https://github.com/inteliwear/sidepulse/blob/main/LEDS_FORMAT.md
-public enum LEDProgram {
-    /// The firmware rejects anything longer.
-    public static let maxBytes = 512
-    public static let maxLines = 20
+/// What the lights do: each one stays as it is, or breathes. A SidePulse plays this by itself once its text is
+/// written to the LEDS.LED file, and `pixels(at:)` tells what it shows at any moment. The language of the text is
+/// documented at https://github.com/inteliwear/sidepulse/blob/main/LEDS_FORMAT.md
+public struct LEDProgram: Equatable, Sendable {
+    struct Light: Equatable, Sendable {
+        /// Its color at the start of a loop.
+        var rest = RGB.black
+        /// What it fades to and back from, or nil if it doesn't change.
+        var peak: RGB?
+        /// Whether it does that twice in a loop.
+        var isFast = false
+    }
+
     public static let fullBrightness = 255
+    /// How long a loop takes, in milliseconds. All lights share it because a program repeats as a whole.
+    static let loop = 2000
+    /// The device shows the first line, which sets the colors at rest, for one frame before each loop.
+    private static let frame = 1000.0 / 60
 
-    public static let off = "off"
+    let lights: [Light]
+    let brightness: Int
 
-    /// One fixed color per LED.
-    public static func still(_ pixels: [RGB], brightness: Int = fullBrightness) -> String {
-        lines(brightness, [pixels.map(\.hex).joined(separator: " ")])
+    init(_ lights: [Light], brightness: Int = fullBrightness) {
+        self.lights = lights
+        self.brightness = min(max(brightness, 0), Self.fullBrightness)
     }
 
-    /// A bar filled to `fraction`, with the last LED partly lit so that small changes show.
-    public static func level(
-        _ fraction: Double, color: RGB, ledCount: Int, brightness: Int = fullBrightness
-    ) -> String {
-        let lit = min(max(fraction, 0), 1) * Double(ledCount)
-        return still((0..<ledCount).map { color.scaled(by: lit - Double($0)) }, brightness: brightness)
+    public static func off(ledCount: Int) -> Self {
+        Self(Array(repeating: Light(), count: ledCount))
     }
 
-    /// Whether the program only sets colors, without any timing.
-    public static func isStill(_ program: String) -> Bool {
-        program.split(separator: "\n").allSatisfy {
-            $0.wholeMatch(of: /off|brightness \d+|[#0-9A-Fa-f ]+/) != nil
+    /// Whether the lights never change.
+    public var isStill: Bool { lights.allSatisfy { $0.peak == nil } }
+
+    /// What to write to the device.
+    public var text: String {
+        guard lights.contains(where: { $0 != Light() }) else { return "off" }
+        var lines = [lights.map(\.rest.hex).joined(separator: " ")]
+        // Full brightness is the default, and there is only room for 512 bytes.
+        if brightness < Self.fullBrightness { lines.insert("brightness \(brightness)", at: 0) }
+        guard !isStill else { return lines.joined(separator: "\n") }
+        let half = Self.loop / 2
+        for isSecond in [false, true] {
+            lines.append(lights.enumerated().compactMap { index, light in
+                guard let peak = light.peak else { return nil }
+                // A cosine goes to a color. A pulse also goes back.
+                return light.isFast
+                    ? "\(index):\(peak.hex) \(half)ms pulse"
+                    : "\(index):\((isSecond ? light.rest : peak).hex) \(half)ms cosine"
+            }.joined(separator: ";"))
         }
+        return (lines + ["repeat"]).joined(separator: "\n")
     }
 
-    static func lines(_ brightness: Int, _ body: [String]) -> String {
-        let clamped = min(max(brightness, 0), fullBrightness)
-        // Full brightness is the default, so leave the line out and save the bytes.
-        let header = clamped == fullBrightness ? [] : ["brightness \(clamped)"]
-        return (header + body).joined(separator: "\n")
-    }
-}
-
-/// Looping animations. The device runs them by itself once the program is written.
-public enum Effect: String, CaseIterable, Identifiable, Sendable {
-    case breathe, wave, scanner, rainbow, alternate
-
-    public var id: Self { self }
-    public var usesColor: Bool { self != .rainbow }
-
-    /// - Parameter period: Seconds for one full loop.
-    public func program(
-        color: RGB, period: Double, ledCount: Int, brightness: Int = LEDProgram.fullBrightness
-    ) -> String {
-        let total = Int((min(max(period, 0.2), 20) * 1000).rounded())
-        let body: [String]
-        switch self {
-        case .breathe:
-            body = ["off", "\(color.hex) \(total)ms pulse"]
-        case .wave:
-            body = ["off", Self.sweep(Array(0..<ledCount), color: color, over: total, overlap: 0.5)]
-        case .scanner where ledCount > 2:
-            // The ends are lit once per pass, so the way back skips both of them.
-            let back = Array((1..<(ledCount - 1)).reversed())
-            let there = total * ledCount / (ledCount + back.count)
-            body = [
-                "off",
-                Self.sweep(Array(0..<ledCount), color: color, over: there, overlap: 0.35),
-                Self.sweep(back, color: color, over: total - there, overlap: 0.35),
-            ]
-        case .scanner:
-            body = ["off", Self.sweep(Array(0..<ledCount), color: color, over: total, overlap: 0.35)]
-        case .rainbow:
-            let palette = (0..<ledCount).map { RGB(hue: Double($0) / Double(ledCount)).hex }
-            body = [palette.joined(separator: " "), "roll \(total)ms linear"]
-        case .alternate:
-            let halves = [0, 1].map { phase in
-                (0..<ledCount).map { ($0 % 2 == phase ? color : .black).hex }.joined(separator: " ")
+    /// The color of each light, like the device shows it.
+    /// - Parameter time: Milliseconds since the program was written.
+    public func pixels(at time: Double) -> [RGB] {
+        let moment = max(time.truncatingRemainder(dividingBy: Double(Self.loop) + Self.frame) - Self.frame, 0)
+        return lights.map { light in
+            var color = light.rest
+            if let peak = light.peak {
+                let breath = Double(light.isFast ? Self.loop / 2 : Self.loop)
+                color = color.mixed(with: peak, (1 - cos(2 * .pi * moment / breath)) / 2)
             }
-            body = halves.map { "\($0) \(total / 2)ms none" }
+            return color.mixed(with: .black, 1 - Double(brightness) / Double(Self.fullBrightness))
         }
-        return LEDProgram.lines(brightness, body + ["repeat"])
-    }
-
-    /// Pulses `leds` one after another on a single line that lasts `total` milliseconds.
-    private static func sweep(_ leds: [Int], color: RGB, over total: Int, overlap: Double) -> String {
-        let pulse = max(Int(Double(total) * overlap), 1)
-        let step = leds.count > 1 ? Double(total - pulse) / Double(leds.count - 1) : 0
-        return leds.enumerated()
-            .map { "\($1):\(color.hex) \(pulse)ms pulse \(Int(Double($0) * step))ms" }
-            .joined(separator: ";")
     }
 }

@@ -53,9 +53,8 @@ public struct DeviceIO: Sendable {
     }
 
     /// Writes the program and returns once it has reached the device.
-    @discardableResult
-    public func write(_ program: String, to device: Device) async throws -> Duration {
-        try await perform { Result { try Self.write(program, to: device.ledsFile) } }.get()
+    public func write(_ program: LEDProgram, to device: Device) async throws {
+        try await perform { Result { try Self.write(program.text, to: device.ledsFile) } }.get()
     }
 
     /// Reads from the hardware rather than the disk cache. This also counts as activity, which
@@ -94,14 +93,12 @@ public struct DeviceIO: Sendable {
 
     /// Overwrites the file in place. An atomic save would swap in a new file, which costs this tiny
     /// drive extra writes. Not creating a missing file avoids littering /Volumes after an eject.
-    static func write(_ program: String, to file: URL) throws -> Duration {
-        let clock = ContinuousClock()
-        let start = clock.now
+    static func write(_ text: String, to file: URL) throws {
         let descriptor = open(file.path, O_WRONLY | O_TRUNC)
         guard descriptor >= 0 else { throw POSIXError.current }
         defer { close(descriptor) }
 
-        var remaining = Array(program.utf8)[...]
+        var remaining = Array(text.utf8)[...]
         while !remaining.isEmpty {
             let count = remaining.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
             if count < 0 && errno == EINTR { continue }
@@ -109,7 +106,6 @@ public struct DeviceIO: Sendable {
             remaining = remaining.dropFirst(count)
         }
         guard fsync(descriptor) == 0 else { throw POSIXError.current }
-        return clock.now - start
     }
 
     static func readUncached(_ file: URL, maxBytes: Int = 4096) throws -> String {

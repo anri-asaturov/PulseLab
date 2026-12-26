@@ -64,9 +64,6 @@ lights off.
 
 It needs macOS 15 or later, and none of SidePulse's own software. It makes no network connections.
 
-**Debug**, in the panel's ⋯ menu, controls the lights by hand, on the device and as a strip at the notch. It
-also has the program that is sent, a log and a write speed test.
-
 PulseLab is an independent project, not made or endorsed by the makers of SidePulse.
 
 ## Build
@@ -122,8 +119,8 @@ replies are left out, and nothing is stored.
 - `HookEvent` translates each app's events into changes, and `SessionBoard` keeps the state of each
   session.
 - `SessionLights` turns those states into a program for the lights.
-- `SessionMotion` samples that program once, `NotchDrawing` turns the result into animations in the
-  picked `NotchStyle`, and macOS plays them at the notch without waking the app.
+- `SessionMotion` takes a session's levels from such a program once, `NotchDrawing` turns the result into
+  animations in the picked `NotchStyle`, and macOS plays them at the notch without waking the app.
 - `SessionOpener` opens a session or its app. `claude://resume`, the link that shows a session in Claude,
   isn't documented. It would take over a session that runs in a terminal, so it's only used for those that
   run in Claude itself.
@@ -166,8 +163,9 @@ A SidePulse is a tiny USB or SD drive. Writing a text program to its `LEDS.LED` 
 [LEDS_FORMAT.md](https://github.com/inteliwear/sidepulse/blob/main/LEDS_FORMAT.md) describes the language.
 
 - Programs are written in place, never as a new file that replaces the old one.
-- The device doesn't report bad programs, it only blinks red. `LEDEngine` runs SidePulse's own LED
-  engine (`sdled.wasm`) to check programs and draw the preview.
+- `LEDProgram` makes the text, and calculates what the device shows, for the preview in the panel.
+- The device doesn't report bad programs, it only blinks red. So the tests check every kind of program, and
+  the preview, with SidePulse's own LED engine (`sdled.wasm`). The app itself doesn't contain it.
 - A Mac's card reader powers the device down after about three idle minutes. The app reads
   `STATUS.TXT` every 45 seconds to prevent that (Keep Device Awake in the ⋯ menu).
 - `INIT.LED` holds the startup animation. The app never touches it.

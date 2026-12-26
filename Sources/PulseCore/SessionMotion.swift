@@ -4,7 +4,7 @@ import Foundation
 public struct SessionMotion: Sendable {
     /// How long a loop takes, in seconds. An overdue question goes twice as fast.
     public static func duration(isOverdue: Bool) -> Double {
-        let duration = Double(SessionLights.loop) / 1000
+        let duration = Double(LEDProgram.loop) / 1000
         return isOverdue ? duration / 2 : duration
     }
 
@@ -14,17 +14,10 @@ public struct SessionMotion: Sendable {
     /// end. A state that stays lit has a single moment.
     public let levels: [Double]
 
-    @MainActor
     public init(_ state: SessionState) {
-        guard state.low != nil else {
-            levels = [1]
-            return
-        }
-        let engine = LEDEngine(ledCount: 8)
-        engine.run(SessionLights.program(for: [SessionStatus(state)], ledCount: 8), at: 0)
-        // The first loop starts from dark lights, so only the second one looks like all the others.
-        levels = (0...Self.steps).map { step in
-            engine.pixels(at: SessionLights.loop + SessionLights.loop * step / Self.steps)[0].peak / state.color.peak
+        let program = SessionLights.program(for: [SessionStatus(state)], ledCount: 1)
+        levels = program.isStill ? [1] : (0...Self.steps).map { step in
+            program.pixels(at: Double(LEDProgram.loop * step / Self.steps))[0].peak / state.color.peak
         }
     }
 }

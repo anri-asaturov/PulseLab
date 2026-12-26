@@ -302,7 +302,7 @@ struct AgentAppTests {
 }
 
 private extension SessionLights {
-    @MainActor static func program(for states: [SessionState], ledCount: Int, brightness: Int = 255) -> String {
+    static func program(for states: [SessionState], ledCount: Int, brightness: Int = 255) -> LEDProgram {
         program(for: states.map { SessionStatus($0) }, ledCount: ledCount, brightness: brightness)
     }
 
@@ -344,8 +344,8 @@ struct SessionLightsTests {
                     for isOverdue in [false, true] {
                         let sessions = states.map { SessionStatus($0, isOverdue: isOverdue && $0 == .waiting) }
                         let program = SessionLights.program(for: sessions, ledCount: ledCount, brightness: 128)
-                        #expect(program.utf8.count <= LEDProgram.maxBytes)
-                        #expect(engine.run(program, at: 0) == nil, "\(program)")
+                        #expect(program.text.utf8.count <= LEDEngine.maxBytes)
+                        #expect(engine.run(program, at: 0), "\(program.text)")
                     }
                     return
                 }
@@ -378,7 +378,7 @@ struct SessionLightsTests {
             #expect(segments.allSatisfy { Set(pixels[$0]).count == 1 })
         }
         // Halfway through a loop, every other session is bright and those between them are dim.
-        let pixels = engine.pixels(at: SessionLights.loop * 7 / 2)
+        let pixels = engine.pixels(at: LEDProgram.loop * 7 / 2)
         for (index, lights) in segments.enumerated() {
             let level = pixels[lights.lowerBound].peak / state.color.peak
             #expect(index.isMultiple(of: 2) ? level > 0.95 : level < 0.3)
@@ -399,7 +399,7 @@ struct SessionLightsTests {
 
     @Test func noSessionsMeansOff() {
         for division in SessionLights.Division.allCases {
-            #expect(SessionLights.program(for: [SessionStatus](), dividedBy: division, ledCount: 8) == "off")
+            #expect(SessionLights.program(for: [SessionStatus](), dividedBy: division, ledCount: 8).text == "off")
         }
     }
 
@@ -410,7 +410,7 @@ struct SessionLightsTests {
     }
 
     @Test func onlyTheStatesMatterWhenTheyShareTheLights() {
-        func program(_ states: [SessionState]) -> String {
+        func program(_ states: [SessionState]) -> LEDProgram {
             SessionLights.program(for: states.map { SessionStatus($0) }, dividedBy: .states, ledCount: 8)
         }
         #expect(program([.working]) == program([.working, .working, .working, .working, .working]))
@@ -430,8 +430,8 @@ struct SessionLightsTests {
             let states = SessionState.allCases.filter { mix & 1 << $0.rawValue != 0 }
             let sessions = (states + states).map { SessionStatus($0, isOverdue: isOverdue && $0 == .waiting) }
             let program = SessionLights.program(for: sessions, dividedBy: .states, ledCount: ledCount, brightness: 128)
-            #expect(program.utf8.count <= LEDProgram.maxBytes)
-            #expect(engine.run(program, at: 0) == nil, "\(program)")
+            #expect(program.text.utf8.count <= LEDEngine.maxBytes)
+            #expect(engine.run(program, at: 0), "\(program.text)")
             let shown = states.sorted(by: >).prefix(ledCount)
             let shares = SessionLights.shares(shown.count, ledCount: ledCount)
             for time in stride(from: 0, through: 6000, by: 100) {

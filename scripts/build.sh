@@ -12,10 +12,9 @@ swift build -c release --product PulseLab
 BIN="$(swift build -c release --show-bin-path)/PulseLab"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/PulseLab"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp ThirdParty/SidePulse-LICENSE.txt "$APP/Contents/Resources/"
 
 codesign --force --sign "${IDENTITY:--}" "$APP"
 codesign --verify --strict "$APP"

@@ -1,26 +1,31 @@
 import AppKit
-import SwiftUI
 
 @main
-struct PulseLabApp: App {
-    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
-
-    var body: some Scene {
-        Window("Debug", id: "debug") {
-            DebugView(model: delegate.model)
-        }
-        .defaultSize(width: 860, height: 620)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private lazy var panel = MenuBarPanel(PanelView(model: model))
     private lazy var notchLights = NotchLights(model)
     private lazy var cameraPointer = CameraPointer(model)
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.mainMenu = shortcuts
+        // The app doesn't keep it alive.
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    /// The app never shows a menu bar, but the shortcuts in it work while the panel is open.
+    private static var shortcuts: NSMenu {
+        let item = NSMenuItem()
+        item.submenu = NSMenu()
+        item.submenu?.addItem(withTitle: "Quit PulseLab", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+        let bar = NSMenu()
+        bar.addItem(item)
+        return bar
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = panel
@@ -35,8 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.show()
         return false
     }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.checkHooks()

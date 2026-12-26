@@ -5,8 +5,6 @@ import SwiftUI
 /// The lights as the device shows them.
 struct LightBar: View {
     let model: AppModel
-    /// Whether clicking a light selects it for painting.
-    var isPaintable = false
     @State private var isVisible = false
 
     var body: some View {
@@ -16,46 +14,11 @@ struct LightBar: View {
             Lights(pixels: model.previewPixels)
         }
         .frame(height: 71)
-        .overlay {
-            if isPaintable {
-                HStack(spacing: Lights.spacing) {
-                    ForEach(0..<model.ledCount, id: \.self) { index in
-                        Button { toggle(index) } label: {
-                            Circle()
-                                .fill(isSelected(index) ? .white : .clear)
-                                .frame(width: 5, height: 5)
-                                .padding(.bottom, 14)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Light \(index)")
-                        .accessibilityAddTraits(isSelected(index) ? .isSelected : [])
-                        .help("Light \(index)")
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: 640)
         .padding(.horizontal, 28)
-        .frame(maxWidth: .infinity)
         .background(Color(white: 0.07))
         .background(WindowVisibility(isVisible: $isVisible))
-        .accessibilityElement(children: isPaintable ? .contain : .ignore)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Lights")
-    }
-
-    private func isSelected(_ index: Int) -> Bool {
-        isPaintable && model.controls.mode == .colors && model.selectedLEDs.contains(index)
-    }
-
-    private func toggle(_ index: Int) {
-        if model.controls.mode != .colors {
-            model.selectedLEDs = [index]
-            model.controls.mode = .colors
-        } else {
-            model.selectedLEDs.formSymmetricDifference([index])
-        }
     }
 }
 
@@ -91,32 +54,80 @@ private struct WindowVisibility: NSViewRepresentable {
     }
 }
 
-/// One picture instead of a view per light, because changing views on every frame makes macOS lay
-/// out the whole window each time.
-private struct Lights: View {
-    static let spacing: CGFloat = 10
-
+/// A layer for each light. A SwiftUI `Canvas` would take about 200 MB for as long as the lights move, and
+/// changing SwiftUI views on every frame makes macOS lay out the whole window each time.
+private struct Lights: NSViewRepresentable {
     let pixels: [RGB]
 
-    var body: some View {
-        Canvas { context, size in
-            let width = (size.width - Self.spacing * CGFloat(pixels.count - 1)) / CGFloat(pixels.count)
-            for (index, pixel) in pixels.enumerated() {
-                let x = CGFloat(index) * (width + Self.spacing)
-                var light = context
-                // A dark LED casts no light, and a black shadow would look like one that does.
-                if pixel.peak > 0 {
-                    light.addFilter(.shadow(color: Color(pixel).opacity(pixel.peak), radius: 12))
-                }
-                light.fill(
-                    Path(roundedRect: CGRect(x: x, y: 26, width: width, height: 16), cornerRadius: 8),
-                    with: .color(Color(pixel.over(gray: 40))))
+    func makeNSView(context: Context) -> LightsView { LightsView() }
+
+    func updateNSView(_ view: LightsView, context: Context) { view.pixels = pixels }
+
+    final class LightsView: NSView {
+        var pixels: [RGB] = [] {
+            didSet {
+                if pixels.count != oldValue.count { needsLayout = true }
+                if pixels != oldValue { color() }
             }
+        }
+        private var lights: [CALayer] = []
+
+        override var wantsUpdateLayer: Bool { true }
+        override var isFlipped: Bool { true }
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("Not in a nib") }
+
+        override func layout() {
+            super.layout()
+            withoutAnimation {
+                if lights.count != pixels.count {
+                    lights.forEach { $0.removeFromSuperlayer() }
+                    lights = pixels.map { _ in CALayer() }
+                    lights.forEach { layer?.addSublayer($0) }
+                    color()
+                }
+                let spacing: CGFloat = 10
+                let width = (bounds.width - spacing * CGFloat(lights.count - 1)) / CGFloat(lights.count)
+                for (index, light) in lights.enumerated() {
+                    light.frame = CGRect(x: CGFloat(index) * (width + spacing), y: 26, width: width, height: 16)
+                    light.cornerRadius = 8
+                    light.shadowPath = CGPath(roundedRect: light.bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
+                    light.shadowOffset = .zero
+                    light.shadowRadius = 12
+                }
+            }
+        }
+
+        private func color() {
+            withoutAnimation {
+                for (light, pixel) in zip(lights, pixels) {
+                    light.backgroundColor = pixel.over(gray: 40).cgColor
+                    light.shadowColor = pixel.cgColor
+                    // A dark LED casts no light, and a black shadow would look like one that does.
+                    light.shadowOpacity = Float(pixel.peak)
+                }
+            }
+        }
+
+        private func withoutAnimation(_ change: () -> Void) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            change()
+            CATransaction.commit()
         }
     }
 }
 
 private extension RGB {
+    var cgColor: CGColor {
+        CGColor(srgbRed: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255, alpha: 1)
+    }
+
     /// The color on top of an unlit gray lens, so that dim LEDs stay visible.
     func over(gray: UInt8) -> RGB {
         let lens = Double(gray) * (1 - peak)

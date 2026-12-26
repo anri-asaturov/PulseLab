@@ -65,8 +65,7 @@ struct NotchDrawing {
 
     // MARK: - Strip
 
-    /// Any lights as a strip.
-    static func strip(_ lights: [CALayer], at notch: Notch) -> Self {
+    private static func strip(_ lights: [CALayer], at notch: Notch) -> Self {
         let space = notch.strip(height: 5)
         let shape = CALayer()
         shape.frame = space

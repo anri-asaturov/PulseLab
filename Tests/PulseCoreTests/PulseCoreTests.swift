@@ -4,72 +4,50 @@ import Testing
 
 @MainActor
 struct LEDProgramTests {
-    /// The longest text any control can produce has to stay within what the firmware accepts.
-    @Test(arguments: Effect.allCases, [2, 8])
-    func effectsAreValidAtEverySetting(effect: Effect, ledCount: Int) {
+    /// Every mix of states, in both divisions: the preview has the same colors as the firmware's engine, from
+    /// the first moment on.
+    @Test(arguments: [2, 8], SessionLights.Division.allCases)
+    func previewMatchesTheDevice(ledCount: Int, division: SessionLights.Division) {
         let engine = LEDEngine(ledCount: ledCount)
-        for period in [0.2, 0.5, 1.6, 9.999, 20] {
-            for brightness in [0, 128, 255] {
-                let program = effect.program(
-                    color: RGB(255, 58, 0), period: period, ledCount: ledCount, brightness: brightness)
-                #expect(program.utf8.count <= LEDProgram.maxBytes)
-                #expect(engine.run(program, at: 0) == nil, "\(program)")
+        var start = 0
+        for mix in 0..<16 {
+            let states = SessionState.allCases.filter { mix & 1 << $0.rawValue != 0 }
+            for (isOverdue, brightness) in [(false, 255), (true, 255), (true, 100), (false, 1), (false, 0)] {
+                let sessions = states.map { SessionStatus($0, isOverdue: isOverdue && $0 == .waiting) }
+                let program = SessionLights.program(
+                    for: sessions, dividedBy: division, ledCount: ledCount, brightness: brightness)
+                #expect(engine.run(program, at: start), "\(program.text)")
+                for time in stride(from: 0, to: 5000, by: 37) {
+                    let shown = engine.pixels(at: start + time)
+                    let preview = program.pixels(at: Double(time))
+                    #expect(preview.count == ledCount)
+                    let isSame = zip(shown, preview).allSatisfy { shown, preview in
+                        // The engine counts in whole milliseconds and rounds in between.
+                        [\RGB.red, \.green, \.blue].allSatisfy { abs(Int(shown[keyPath: $0]) - Int(preview[keyPath: $0])) <= 2 }
+                    }
+                    #expect(isSame, "\(program.text) at \(time): \(shown) but \(preview)")
+                }
+                start += 5000
             }
         }
     }
 
-    @Test func stillShowsEachColor() {
-        let engine = LEDEngine(ledCount: 8)
-        let colors = (0..<8).map { RGB(hue: Double($0) / 8) }
-        #expect(engine.run(LEDProgram.still(colors), at: 0) == nil)
-        #expect(engine.pixels(at: 100) == colors)
-    }
-
-    @Test func levelLightsTheLastLEDPartly() {
-        #expect(LEDProgram.level(0.75, color: RGB(200, 0, 0), ledCount: 2) == "#C80000 #640000")
-        #expect(LEDProgram.level(0, color: RGB(200, 0, 0), ledCount: 2) == "#000000 #000000")
-        #expect(LEDProgram.level(1, color: RGB(200, 0, 0), ledCount: 2) == "#C80000 #C80000")
-    }
-
     @Test func tellsStillProgramsFromMovingOnes() {
-        #expect(LEDProgram.isStill("off"))
-        #expect(LEDProgram.isStill(LEDProgram.still([RGB(255, 0, 0), .black], brightness: 9)))
-        #expect(!LEDProgram.isStill("#ff0000 1s"))
-        #expect(!Effect.allCases.contains { LEDProgram.isStill($0.program(color: .black, period: 1, ledCount: 8)) })
+        func program(_ states: SessionState...) -> LEDProgram {
+            SessionLights.program(for: states.map { SessionStatus($0) }, ledCount: 8, brightness: 9)
+        }
+        #expect(LEDProgram.off(ledCount: 8).isStill)
+        #expect(program(.done, .error).isStill)
+        #expect(!program(.done, .working).isStill)
     }
 
-    @Test func waveMovesFromFirstToLast() {
+    /// Otherwise the other tests would prove nothing.
+    @Test func theEngineRefusesWhatTheDeviceWould() {
         let engine = LEDEngine(ledCount: 8)
-        engine.run(Effect.wave.program(color: RGB(255, 0, 0), period: 1.6, ledCount: 8), at: 0)
-        let early = engine.pixels(at: 400)
-        let late = engine.pixels(at: 1300)
-        #expect(early[0].red > early[7].red)
-        #expect(late[7].red > late[0].red)
-    }
-}
-
-@MainActor
-struct LEDEngineTests {
-    @Test func reportsWhereAProgramIsWrong() {
-        let engine = LEDEngine(ledCount: 8)
-        #expect(engine.run("off\n#zz0000", at: 0)?.line == 2)
-        #expect(engine.run("#ff0000 banana", at: 0)?.column == 9)
-        #expect(engine.run("brightness 999", at: 0)?.message.contains("255") == true)
-    }
-
-    @Test func enforcesFirmwareLimits() {
-        let engine = LEDEngine(ledCount: 8)
-        #expect(engine.run(String(repeating: "; comment\n", count: 60), at: 0) != nil)
-        #expect(engine.run(Array(repeating: "off", count: 21).joined(separator: "\n"), at: 0) != nil)
-        #expect(engine.run(Array(repeating: "off", count: 20).joined(separator: "\n"), at: 0) == nil)
-    }
-
-    @Test func fadesOverTime() {
-        let engine = LEDEngine(ledCount: 2)
-        engine.run("#ff0000 1s linear", at: 0)
-        #expect(engine.pixels(at: 0).first == .black)
-        #expect(abs(Int(engine.pixels(at: 500)[0].red) - 127) <= 2)
-        #expect(engine.pixels(at: 1000).first == RGB(255, 0, 0))
+        #expect(engine.run("off\n#ff0000", at: 0))
+        #expect(!engine.run("off\n#zz0000", at: 0))
+        #expect(!engine.run(String(repeating: "; comment\n", count: 60), at: 0))
+        #expect(!engine.run(Array(repeating: "off", count: 21).joined(separator: "\n"), at: 0))
     }
 }
 
@@ -112,15 +90,15 @@ struct DeviceTests {
         let root = try makeVolume()
         defer { try? FileManager.default.removeItem(at: root) }
         let device = try #require(DeviceIO.devices(in: [root]).first)
-        try await DeviceIO().write("#ff0000", to: device)
-        #expect(try String(contentsOf: device.ledsFile, encoding: .utf8) == "#ff0000")
+        try await DeviceIO().write(SessionLights.program(for: [SessionStatus(.error)], ledCount: 2), to: device)
+        #expect(try String(contentsOf: device.ledsFile, encoding: .utf8) == "#FF0000 #FF0000")
     }
 
     @Test func writingToAnEjectedDeviceFailsWithoutCreatingFiles() async throws {
         let root = try makeVolume()
         let device = try #require(DeviceIO.devices(in: [root]).first)
         try FileManager.default.removeItem(at: root)
-        await #expect(throws: POSIXError.self) { try await DeviceIO().write("off", to: device) }
+        await #expect(throws: POSIXError.self) { try await DeviceIO().write(.off(ledCount: 8), to: device) }
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 }
