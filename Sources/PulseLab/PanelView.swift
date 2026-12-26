@@ -51,14 +51,16 @@ struct PanelView: View {
                         .disabled(model.notchStyle == nil)
                         .help("Draws attention at the notch when a session finishes, fails or needs you")
                     }
-                    Picker("Device shows", selection: $model.division) {
-                        Text("Each session").tag(SessionLights.Division.sessions)
-                        Text("Each state").tag(SessionLights.Division.states)
+                    if model.device != nil {
+                        Picker("Device shows", selection: $model.division) {
+                            Text("Each session").tag(SessionLights.Division.sessions)
+                            Text("Each state").tag(SessionLights.Division.states)
+                        }
+                        .help("Each session gets its own lights, or all sessions in the same state share them. That's easier to read when there are many.")
+                        SliderRow(
+                            title: "Device brightness", value: $model.brightness, range: 0...255,
+                            label: (model.brightness / 255).formatted(.percent.precision(.fractionLength(0))))
                     }
-                    .help("Each session gets its own lights, or all sessions in the same state share them. That's easier to read when there are many.")
-                    SliderRow(
-                        title: "Device brightness", value: $model.brightness, range: 0...255,
-                        label: (model.brightness / 255).formatted(.percent.precision(.fractionLength(0))))
                 } footer: {
                     Legend()
                 }
@@ -83,13 +85,14 @@ struct PanelView: View {
                 .font(.headline)
             Spacer()
             Menu {
-                if model.devices.count > 1 {
-                    DevicePicker(model: model).pickerStyle(.inline)
+                if model.device != nil {
+                    if model.devices.count > 1 {
+                        DevicePicker(model: model).pickerStyle(.inline)
+                    }
+                    Toggle("Keep Device Awake", isOn: $model.keepsAwake)
+                    Button("Eject Device") { Task { await model.eject() } }
+                    Divider()
                 }
-                Toggle("Keep Device Awake", isOn: $model.keepsAwake)
-                Button("Eject Device") { Task { await model.eject() } }
-                    .disabled(model.device == nil)
-                Divider()
                 Button("Quit PulseLab") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
             } label: {

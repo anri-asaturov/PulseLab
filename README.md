@@ -20,6 +20,7 @@ between the states instead, however many sessions are in each. If all of them ar
 blue. If some are done, half of the lights are green. The most urgent state comes first, and no light stays
 dark. If the shares can't be equal, the most urgent states get one light more. The Dot shows the two most
 urgent states. This is only about the device and its preview in the panel, not about the camera.
+The panel only shows this setting and the device's brightness while a SidePulse is connected.
 
 A question that has been open for a minute breathes twice as fast.
 

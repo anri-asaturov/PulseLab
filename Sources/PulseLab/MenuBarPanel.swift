@@ -40,7 +40,11 @@ final class MenuBarPanel: NSObject {
     private func open() {
         guard let button = item.button else { return }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        guard let window = popover.contentViewController?.view.window else { return }
+        window.makeKey()
+        // With keyboard navigation on, the first button would otherwise get a focus ring when no device is
+        // connected. Tab still starts there.
+        window.makeFirstResponder(nil)
     }
 
     @objc private func toggle() {
